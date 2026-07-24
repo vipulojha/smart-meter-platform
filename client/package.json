@@ -4,11 +4,11 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "vite build",
-    "preview": "vite preview",
-    "lint": "eslint .",
-    "format": "prettier . --check"
+    "dev": "C:\\Progra~1\\nodejs\\node.exe ..\\node_modules\\vite\\bin\\vite.js",
+    "build": "C:\\Progra~1\\nodejs\\node.exe ..\\node_modules\\vite\\bin\\vite.js build",
+    "preview": "C:\\Progra~1\\nodejs\\node.exe ..\\node_modules\\vite\\bin\\vite.js preview",
+    "lint": "C:\\Progra~1\\nodejs\\node.exe ..\\node_modules\\eslint\\bin\\eslint.js .",
+    "format": "C:\\Progra~1\\nodejs\\node.exe ..\\node_modules\\prettier\\bin\\prettier.cjs . --check"
   },
   "dependencies": {
     "axios": "^1.11.0",
