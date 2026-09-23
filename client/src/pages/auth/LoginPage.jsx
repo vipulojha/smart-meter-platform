@@ -1,17 +1,21 @@
 import { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import AuthCard from '../../components/auth/AuthCard';
 import AuthHeader from '../../components/auth/AuthHeader';
-import AuthFooter from '../../components/auth/AuthFooter';
 import PasswordField from '../../components/auth/PasswordField';
 import RememberMe from '../../components/auth/RememberMe';
-import AuthDivider from '../../components/auth/AuthDivider';
 import Button from '../../components/ui/Button';
 import Input from '../../components/ui/Input';
-import Badge from '../../components/ui/Badge';
 import { login } from '../../services/authService';
+import { getApiErrorMessage } from '../../services/apiClient';
 
 export default function LoginPage() {
+  const [searchParams] = useSearchParams();
+  const location = useLocation();
+  const sessionExpired = searchParams.get('reason') === 'expired' || searchParams.get('expired') === 'true';
+
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [rememberMe, setRememberMe] = useState(true);
   const [errorMessage, setErrorMessage] = useState('');
@@ -19,21 +23,29 @@ export default function LoginPage() {
 
   const handleSubmit = async (event) => {
     event.preventDefault();
-    setLoading(true);
     setErrorMessage('');
 
-    const formData = new FormData(event.currentTarget);
-    const email = String(formData.get('email') || '');
-    const password = String(formData.get('password') || '');
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail) {
+      setErrorMessage('Please enter your work email or username.');
+      return;
+    }
+
+    if (!password) {
+      setErrorMessage('Please enter your password.');
+      return;
+    }
+
+    setLoading(true);
 
     try {
-      await login({ email, password });
+      await login({ email: trimmedEmail, password });
       navigate('/dashboard', { replace: true });
     } catch (error) {
       setErrorMessage(
         error?.response?.status === 401
-          ? 'Invalid email or password.'
-          : 'Unable to sign in right now. Please try again.',
+          ? 'The email or password you entered is incorrect. Please try again.'
+          : getApiErrorMessage(error, 'We could not sign you in right now. Please try again in a moment.'),
       );
     } finally {
       setLoading(false);
@@ -45,55 +57,77 @@ export default function LoginPage() {
       <div className="space-y-6">
         <AuthHeader
           title="Sign in"
-          description="Use your enterprise credentials to access the Smart Meter Platform."
+          description="Access your Smart Meter Platform workspace with your work credentials."
         />
 
-        <Badge variant="neutral" className="badge-outline">
-          Validation placeholders only
-        </Badge>
-
-        {errorMessage ? (
-          <div className="rounded-2xl border border-error/20 bg-error/10 px-4 py-3 text-sm text-error">
-            {errorMessage}
+        {location.state?.registered && !errorMessage ? (
+          <div role="status" className="rounded-lg border border-success/30 bg-success/10 p-4 text-sm text-on-surface">
+            Account created successfully. Please sign in.
           </div>
         ) : null}
 
-        <form className="space-y-4" onSubmit={handleSubmit}>
+        {sessionExpired && !errorMessage ? (
+          <div
+            role="status"
+            className="flex items-center gap-3 rounded-xl border border-warning/30 bg-warning/10 p-3.5 text-xs text-warning-content dark:text-warning"
+          >
+            <span className="material-symbols-outlined text-warning text-lg">info</span>
+            <span>Your session has expired. Please sign in again to continue.</span>
+          </div>
+        ) : null}
+
+        {errorMessage ? (
+          <div
+            role="alert"
+            className="flex items-center gap-3 rounded-xl border border-rose-200 bg-rose-50/80 p-4 text-xs text-rose-800 dark:border-rose-900/50 dark:bg-rose-950/30 dark:text-rose-300"
+          >
+            <span className="material-symbols-outlined text-rose-600 text-lg">error</span>
+            <span>{errorMessage}</span>
+          </div>
+        ) : null}
+
+        <form className="space-y-4" onSubmit={handleSubmit} noValidate>
           <Input
-            label="Email"
-            type="email"
+            label="Work email or username"
+            type="text"
             name="email"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
             placeholder="name@company.com"
-            autoComplete="email"
+            autoComplete="username"
             required
+            disabled={loading}
           />
 
           <PasswordField
             label="Password"
             name="password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
             placeholder="Enter your password"
-            helperText="Password validation will be connected later."
+            helperText="Use the password assigned to your account."
             autoComplete="current-password"
             required
+            disabled={loading}
           />
 
-          <div className="flex items-center justify-between gap-4">
-            <RememberMe checked={rememberMe} onChange={(event) => setRememberMe(event.target.checked)} />
-            <Link to="/forgot-password" className="link link-primary text-sm">
-              Forgot Password?
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <RememberMe checked={rememberMe} onChange={(event) => setRememberMe(event.target.checked)} disabled={loading} />
+            <Link to="/forgot-password" className="text-xs font-semibold text-primary hover:text-accent-hover transition-colors">
+              Forgot password?
             </Link>
           </div>
 
-          <Button type="submit" className="w-full" loading={loading} disabled={loading}>
-            Sign In
+          <Button type="submit" className="w-full" loading={loading} disabled={loading || !email.trim() || !password}>
+            {loading ? 'Signing in…' : 'Sign in'}
           </Button>
         </form>
-
-        <AuthDivider />
-
-        <AuthFooter>
-          Need help? <Link to="/unauthorized" className="link link-primary">View access options</Link>
-        </AuthFooter>
+        <p className="text-center text-xs text-on-surface-variant">
+          Don't have an account?{' '}
+          <Link to="/register" className="rounded font-semibold text-primary hover:text-accent-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-primary">
+            Create an account
+          </Link>
+        </p>
       </div>
     </AuthCard>
   );

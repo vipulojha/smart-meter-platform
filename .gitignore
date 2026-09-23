@@ -1,7 +1,58 @@
-node_modules
-dist
-coverage
+# Dependencies
+node_modules/
+.pnp/
+.pnp.js
+
+# Production builds
+dist/
+build/
+client/dist/
+server/dist/
+
+# Testing and coverage
+coverage/
+.playwright-cli/
+.nyc_output/
+
+# Environment and sensitive secrets
 .env
+.env.*
+*.env
+client/.env
+client/.env.*
+server/.env
+server/.env.*
+!.env.example
+!client/.env.example
+!server/.env.example
+
+# Logs and runtime databases
+*.log
+*.log.*
+*.err
+.*.log
+.*.log.*
+.*.err
+server/m8-*.log
+client/m8-*.log
+.runtime-mongodb/
+mongodb-connections.json
+
+# Sensitive data files, uploads, and temporary test outputs
+uploads/
+server/uploads/
+server/data/
+output/
+scratch/
+query
+e2e-seed.mjs
+*.xlsx
+*.xls
+*.csv
+
+# OS and editor files
 .DS_Store
-client/dist
-server/dist
+Thumbs.db
+.vscode/
+.idea/
+.tmp-m8/

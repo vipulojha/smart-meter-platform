@@ -2,9 +2,13 @@ import bcrypt from 'bcrypt';
 import User from '../models/User.js';
 import mongoose from 'mongoose';
 
-export async function seedAdmin() {
+export async function seedAdmin(adminSeedConfig = { enabled: false }) {
   if (mongoose.connection.readyState !== 1) {
     throw new Error('Database connection is not ready.');
+  }
+
+  if (!adminSeedConfig.enabled) {
+    return { created: false, skipped: true };
   }
 
   const userCount = await User.countDocuments();
@@ -13,11 +17,11 @@ export async function seedAdmin() {
     return { created: false };
   }
 
-  const passwordHash = await bcrypt.hash('Admin@123', 10);
+  const passwordHash = await bcrypt.hash(adminSeedConfig.password, 10);
 
   await User.create({
-    name: 'Administrator',
-    email: 'admin@smartmeter.local',
+    name: adminSeedConfig.name,
+    email: adminSeedConfig.email.toLowerCase(),
     passwordHash,
     role: 'ADMIN',
     status: 'ACTIVE',

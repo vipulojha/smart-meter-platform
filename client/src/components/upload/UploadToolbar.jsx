@@ -4,13 +4,13 @@ export default function UploadToolbar({ onBrowse, onClear, onUpload, disabled = 
   return (
     <div className="flex flex-wrap items-center gap-3">
       <Button variant="outline" onClick={onBrowse} disabled={disabled}>
-        Browse
+        Browse files
       </Button>
       <Button variant="ghost" onClick={onClear} disabled={disabled}>
-        Clear
+        Clear selection
       </Button>
       <Button onClick={onUpload} disabled={disabled || !canUpload} loading={loading}>
-        Upload File
+        {loading ? 'Uploading…' : 'Upload dataset'}
       </Button>
     </div>
   );

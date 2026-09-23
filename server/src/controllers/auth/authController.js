@@ -1,4 +1,8 @@
-import { loginUser } from '../../services/auth/authService.js';
+import { loginUser, registerUser, requestPasswordReset, resetPasswordWithToken } from '../../services/auth/authService.js';
+import { buildAuditContext, createAuditLog } from '../../services/audit/auditLogService.js';
+import { sendErrorResponse } from '../../middleware/errorHandler.js';
+import { createPasswordResetEmailService } from '../../services/auth/passwordResetEmailService.js';
+import { createLogger } from '../../utils/logger.js';
 
 function createAuthPayload(user, token) {
   return {
@@ -8,24 +12,52 @@ function createAuthPayload(user, token) {
 }
 
 export function createAuthController(authConfig) {
+  const passwordResetEmail = createPasswordResetEmailService({
+    ...authConfig.mail,
+    clientUrl: authConfig.clientUrl,
+  });
+  const logger = createLogger({ nodeEnv: authConfig.nodeEnv });
+
   return {
+    async register(req, res, next) {
+      try {
+        const user = await registerUser(req.body ?? {});
+        return res.status(201).json({ user, message: 'Account created successfully. Please sign in.' });
+      } catch (error) {
+        return next(error);
+      }
+    },
+
     async login(req, res, next) {
       try {
         const { email, password } = req.body ?? {};
 
         if (!email || !password) {
-          return res.status(400).json({
-            message: 'Email and password are required.',
-          });
+          return sendErrorResponse(res, createControllerError(400, 'Email and password are required.'));
         }
 
         const result = await loginUser({ email, password }, authConfig);
 
         if (!result.user || !result.token) {
-          return res.status(401).json({
-            message: 'Invalid email or password.',
+          await createAuditLog({
+            actorEmail: email,
+            action: 'AUTH_LOGIN_FAILED',
+            entityType: 'AUTH',
+            status: 'FAILURE',
+            ...buildAuditContext(req),
           });
+
+          return sendErrorResponse(res, createControllerError(401, 'Invalid email or password.'));
         }
+
+        await createAuditLog({
+          actorId: result.user.id,
+          actorEmail: result.user.email,
+          action: 'AUTH_LOGIN',
+          entityType: 'AUTH',
+          status: 'SUCCESS',
+          ...buildAuditContext(req),
+        });
 
         return res.status(200).json(createAuthPayload(result.user, result.token));
       } catch (error) {
@@ -36,7 +68,7 @@ export function createAuthController(authConfig) {
     async me(req, res, next) {
       try {
         if (!req.user) {
-          return res.status(401).json({ message: 'Unauthorized.' });
+          return sendErrorResponse(res, createControllerError(401, 'Unauthorized.'));
         }
 
         return res.status(200).json({
@@ -52,8 +84,79 @@ export function createAuthController(authConfig) {
       }
     },
 
-    async logout(_req, res) {
+    async logout(req, res) {
+      if (req.user) {
+        await createAuditLog({
+          actorId: req.user.id,
+          actorEmail: req.user.email,
+          action: 'AUTH_LOGOUT',
+          entityType: 'AUTH',
+          status: 'SUCCESS',
+          ...buildAuditContext(req),
+        });
+      }
+
       return res.status(200).json({ message: 'Logged out.' });
     },
+
+    async forgotPassword(req, res, next) {
+      try {
+        const identifier = req.body?.email || req.body?.username;
+        if (!identifier || typeof identifier !== 'string') {
+          return sendErrorResponse(res, createControllerError(400, 'Email or username is required.'));
+        }
+
+        const reset = await requestPasswordReset(identifier);
+
+        if (reset._rawToken && passwordResetEmail.enabled) {
+          try {
+            await passwordResetEmail.send({ email: reset._recipientEmail, token: reset._rawToken });
+          } catch (error) {
+            logger.error('Password reset email delivery failed', { error });
+          }
+        }
+
+        await createAuditLog({
+          actorEmail: identifier,
+          action: 'AUTH_PASSWORD_RESET_REQUESTED',
+          entityType: 'AUTH',
+          status: 'SUCCESS',
+          ...buildAuditContext(req),
+        });
+
+        return res.status(200).json({
+          success: true,
+          message: 'If an account exists for this address, password reset instructions have been generated.',
+        });
+      } catch (error) {
+        if (error.statusCode) return sendErrorResponse(res, error);
+        return next(error);
+      }
+    },
+
+    async resetPassword(req, res, next) {
+      try {
+        const { token, password } = req.body ?? {};
+        const result = await resetPasswordWithToken({ token, newPassword: password });
+
+        await createAuditLog({
+          action: 'AUTH_PASSWORD_RESET_COMPLETED',
+          entityType: 'AUTH',
+          status: 'SUCCESS',
+          ...buildAuditContext(req),
+        });
+
+        return res.status(200).json(result);
+      } catch (error) {
+        if (error.statusCode) return sendErrorResponse(res, error);
+        return next(error);
+      }
+    },
   };
+}
+
+function createControllerError(statusCode, message) {
+  const error = new Error(message);
+  error.statusCode = statusCode;
+  return error;
 }

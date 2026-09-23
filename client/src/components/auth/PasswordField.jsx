@@ -1,35 +1,39 @@
 import { useState } from 'react';
 import Input from '../ui/Input';
-import Button from '../ui/Button';
 
-export default function PasswordField({ label = 'Password', name = 'password', helperText, error, ...props }) {
+export default function PasswordField({
+  label = 'Password',
+  name = 'password',
+  helperText,
+  error,
+  disabled = false,
+  ...props
+}) {
   const [visible, setVisible] = useState(false);
 
   return (
-    <div className="space-y-2">
-      <Input
-        label={label}
-        type={visible ? 'text' : 'password'}
-        name={name}
-        helperText={helperText}
-        error={error}
-        inputClassName="pr-24"
-        autoComplete={props.autoComplete || 'current-password'}
-        {...props}
-      />
-      <div className="-mt-14 flex justify-end pr-3">
-        <Button
+    <Input
+      label={label}
+      type={visible ? 'text' : 'password'}
+      name={name}
+      helperText={helperText}
+      error={error}
+      disabled={disabled}
+      autoComplete={props.autoComplete || 'current-password'}
+      endAdornment={
+        <button
           type="button"
-          variant="ghost"
-          size="sm"
-          className="relative z-10"
+          tabIndex={0}
+          disabled={disabled}
+          className="flex h-7 items-center justify-center rounded px-2 text-xs font-medium text-primary hover:bg-surface-container hover:text-accent-hover transition-colors cursor-pointer focus:outline-none focus-visible:ring-1 focus-visible:ring-primary disabled:opacity-40"
           onClick={() => setVisible((value) => !value)}
           aria-pressed={visible}
           aria-label={visible ? 'Hide password' : 'Show password'}
         >
           {visible ? 'Hide' : 'Show'}
-        </Button>
-      </div>
-    </div>
+        </button>
+      }
+      {...props}
+    />
   );
 }

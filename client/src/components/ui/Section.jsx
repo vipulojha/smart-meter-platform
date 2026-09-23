@@ -1,3 +1,3 @@
-export default function Section({ children, className = '' }) {
-  return <section className={['space-y-4', className].filter(Boolean).join(' ')}>{children}</section>;
+export default function Section({ children, className = '', ...props }) {
+  return <section {...props} className={['page-enter space-y-6', className].filter(Boolean).join(' ')}>{children}</section>;
 }

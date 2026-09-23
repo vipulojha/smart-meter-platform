@@ -1,17 +1,20 @@
 import { createElement } from 'react';
 
 const variantClasses = {
-  primary: 'btn-primary',
-  secondary: 'btn-secondary',
-  outline: 'btn-outline',
-  ghost: 'btn-ghost',
-  danger: 'btn-error',
+  primary: 'bg-primary text-white border border-primary hover:bg-[#003ea8] shadow-xs',
+  accent: 'bg-primary-container text-white border border-primary-container hover:bg-primary shadow-xs',
+  secondary: 'bg-surface-container-low text-on-surface border border-outline-variant/40 hover:bg-surface-container',
+  dark: 'border-neutral bg-neutral text-neutral-content hover:bg-neutral/90',
+  light: 'border-outline-variant/40 bg-surface-container-lowest text-on-surface hover:bg-surface-container-low',
+  outline: 'border border-outline-variant/40 bg-surface-container-lowest text-on-surface hover:bg-surface-container-low',
+  ghost: 'border-transparent bg-transparent text-on-surface-variant hover:bg-surface-container-low hover:text-on-surface',
+  danger: 'bg-error text-white border border-error hover:bg-[#93000a] shadow-xs',
 };
 
 const sizeClasses = {
-  sm: 'btn-sm',
-  md: '',
-  lg: 'btn-lg',
+  sm: 'h-8 px-2.5 text-xs rounded-md',
+  md: 'h-9 px-3.5 text-xs rounded-md',
+  lg: 'h-10 px-4 text-sm rounded-md',
 };
 
 export default function Button({
@@ -26,7 +29,12 @@ export default function Button({
   as = 'button',
   ...props
 }) {
-  const classes = ['btn', variantClasses[variant] || variantClasses.primary, sizeClasses[size] || '', className]
+  const classes = [
+    'inline-flex items-center justify-center gap-2 font-medium tracking-normal transition-colors duration-150 select-none disabled:opacity-50 disabled:pointer-events-none cursor-pointer',
+    variantClasses[variant] || variantClasses.primary,
+    sizeClasses[size] || sizeClasses.md,
+    className,
+  ]
     .filter(Boolean)
     .join(' ');
 
@@ -39,7 +47,7 @@ export default function Button({
         disabled: disabled || loading,
         ...props,
       },
-      loading ? <span className="loading loading-spinner loading-sm" aria-hidden="true" /> : null,
+      loading ? <span className="loading loading-spinner loading-xs" aria-hidden="true" /> : null,
       <span>{children}</span>,
     );
   }
@@ -51,7 +59,7 @@ export default function Button({
       disabled={disabled || loading}
       {...props}
     >
-      {loading ? <span className="loading loading-spinner loading-sm" aria-hidden="true" /> : null}
+      {loading ? <span className="loading loading-spinner loading-xs" aria-hidden="true" /> : null}
       <span>{children}</span>
     </button>
   );

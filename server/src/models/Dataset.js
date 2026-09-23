@@ -43,10 +43,22 @@ const datasetSchema = new mongoose.Schema(
       type: String,
       required: true,
     },
+    uploadRequestId: {
+      type: String,
+      default: null,
+    },
   },
   {
     timestamps: true,
   },
+);
+
+datasetSchema.index({ uploadedBy: 1, uploadDate: -1, createdAt: -1 });
+datasetSchema.index({ uploadDate: -1, createdAt: -1 });
+datasetSchema.index({ uploadedBy: 1, originalName: 1 });
+datasetSchema.index(
+  { uploadedBy: 1, uploadRequestId: 1 },
+  { unique: true, partialFilterExpression: { uploadRequestId: { $type: 'string' } } },
 );
 
 export default mongoose.models.Dataset || mongoose.model('Dataset', datasetSchema);

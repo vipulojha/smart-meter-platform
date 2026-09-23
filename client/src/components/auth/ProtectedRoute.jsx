@@ -2,6 +2,7 @@ import { Navigate, Outlet } from 'react-router-dom';
 import { useEffect, useState } from 'react';
 import { authStorage } from '../../services/authStorage';
 import { getCurrentUser, getStoredAuthUser } from '../../services/authService';
+import Spinner from '../ui/Spinner';
 
 export default function ProtectedRoute({ children }) {
   const [isChecking, setIsChecking] = useState(true);
@@ -9,6 +10,15 @@ export default function ProtectedRoute({ children }) {
 
   useEffect(() => {
     let active = true;
+
+    function handleUnauthorized() {
+      if (active) {
+        setIsAuthenticated(false);
+        setIsChecking(false);
+      }
+    }
+
+    window.addEventListener('smart-meter-platform:unauthorized', handleUnauthorized);
 
     async function checkAuth() {
       if (!authStorage.getToken()) {
@@ -40,11 +50,16 @@ export default function ProtectedRoute({ children }) {
 
     return () => {
       active = false;
+      window.removeEventListener('smart-meter-platform:unauthorized', handleUnauthorized);
     };
   }, []);
 
   if (isChecking) {
-    return null;
+    return (
+      <main className="grid min-h-screen place-items-center bg-base-200" role="status" aria-label="Checking account access">
+        <div className="flex items-center gap-3 text-sm text-base-content/60"><Spinner size="sm" /> Checking access…</div>
+      </main>
+    );
   }
 
   if (!isAuthenticated) {

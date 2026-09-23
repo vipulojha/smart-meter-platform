@@ -1,0 +1,328 @@
+// @vitest-environment node
+import fs from 'node:fs/promises';
+import { Buffer } from 'node:buffer';
+import zlib from 'node:zlib';
+import request from 'supertest';
+import readXlsxFile from 'read-excel-file/node';
+import { afterAll, beforeAll, describe, expect, test } from 'vitest';
+import { createApp } from './app.js';
+import { disconnectDatabase, startInMemoryDatabase } from './config/db.js';
+import Dataset from './models/Dataset.js';
+import User from './models/User.js';
+import { hashPassword } from './services/auth/authService.js';
+import { createMultiSheetAnalyticsBuffer } from './test/fixtureFactory.js';
+
+const env = {
+  clientUrl: 'http://localhost:5173',
+  jwtSecret: 'export-overhaul-regression-test-jwt-secret-key-12345',
+  jwtExpiresIn: '1h',
+  nodeEnv: 'test',
+  rateLimits: {
+    auth: { windowMs: 60_000, max: 200 },
+    upload: { windowMs: 60_000, max: 200 },
+    report: { windowMs: 60_000, max: 200 },
+    recommendation: { windowMs: 60_000, max: 200 },
+    analytics: { windowMs: 60_000, max: 200 },
+  },
+};
+
+let app;
+let userA;
+let userB;
+let tokenA;
+let tokenB;
+let datasetAId;
+const uploadedFiles = new Set();
+
+function binaryParser(res, callback) {
+  const chunks = [];
+  res.on('data', (chunk) => chunks.push(chunk));
+  res.on('end', () => callback(null, Buffer.concat(chunks)));
+}
+
+function extractPdfText(buffer) {
+  let text = '';
+  let idx = 0;
+  while ((idx = buffer.indexOf('stream', idx)) !== -1) {
+    const start = buffer[idx + 6] === 10 ? idx + 7 : (buffer[idx + 6] === 13 && buffer[idx + 7] === 10 ? idx + 8 : idx + 6);
+    const end = buffer.indexOf('endstream', start);
+    if (end !== -1) {
+      try {
+        const inflated = zlib.inflateSync(buffer.subarray(start, end)).toString();
+        const hexMatches = inflated.matchAll(/<([0-9a-fA-F]+)>/g);
+        for (const hm of hexMatches) {
+          text += Buffer.from(hm[1], 'hex').toString('utf8') + ' ';
+        }
+        const textMatches = inflated.matchAll(/\(([^)]+)\)/g);
+        for (const tm of textMatches) {
+          text += tm[1] + ' ';
+        }
+      } catch {
+        // ignore non-flate streams
+      }
+    }
+    idx = end + 9;
+  }
+  return text;
+}
+
+async function createUser(email, role = 'ANALYST') {
+  return User.create({
+    name: email.split('@')[0],
+    email,
+    passwordHash: await hashPassword('StrongPass123!'),
+    role,
+    status: 'ACTIVE',
+  });
+}
+
+async function login(email) {
+  const response = await request(app)
+    .post('/api/auth/login')
+    .send({ email, password: 'StrongPass123!' });
+  return response.body.token;
+}
+
+beforeAll(async () => {
+  await startInMemoryDatabase();
+  app = createApp(env);
+
+  userA = await createUser('owner-export-a@example.test');
+  userB = await createUser('intruder-export-b@example.test');
+
+  tokenA = await login(userA.email);
+  tokenB = await login(userB.email);
+
+  const buffer = await createMultiSheetAnalyticsBuffer();
+  const upload = await request(app)
+    .post('/api/upload')
+    .set('Authorization', `Bearer ${tokenA}`)
+    .attach('file', buffer, {
+      filename: 'multi-sheet-test.xlsx',
+      contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    });
+
+  datasetAId = upload.body.data.id;
+  if (upload.body.data?.storagePath) {
+    uploadedFiles.add(upload.body.data.storagePath);
+  }
+});
+
+afterAll(async () => {
+  await Promise.all(
+    Array.from(uploadedFiles).map(async (file) => {
+      try {
+        await fs.unlink(file);
+      } catch {
+        // ignore
+      }
+    }),
+  );
+  await Dataset.deleteMany({});
+  await User.deleteMany({});
+  await disconnectDatabase();
+});
+
+describe('Export Overhaul — Real Visual Reports', () => {
+  const baseUri = () => `/api/reports/${datasetAId}/analytics`;
+
+  describe('PDF Export', () => {
+    test('export succeeds and returns valid PDF buffer', async () => {
+      const res = await request(app)
+        .get(`${baseUri()}/pdf`)
+        .set('Authorization', `Bearer ${tokenA}`)
+        .buffer(true)
+        .parse(binaryParser);
+
+      expect(res.status).toBe(200);
+      expect(res.headers['content-type']).toBe('application/pdf');
+      expect(res.headers['content-disposition']).toContain('attachment');
+      expect(res.headers['content-disposition']).toContain('.pdf');
+      expect(res.body.slice(0, 4).toString()).toBe('%PDF');
+      expect(res.body.length).toBeGreaterThan(3000);
+    });
+
+    test('contains dashboard title, dataset metadata, and no raw metadata dumps', async () => {
+      const res = await request(app)
+        .get(`${baseUri()}/pdf`)
+        .set('Authorization', `Bearer ${tokenA}`)
+        .buffer(true)
+        .parse(binaryParser);
+
+      const pdfText = extractPdfText(res.body);
+      const normalized = pdfText.toLowerCase().replace(/\s+/g, '');
+      // Verify visual report headers and sections
+      expect(normalized).toContain('analyticaldashboard');
+      expect(normalized).toContain('multi-sheet-test.xlsx');
+      expect(normalized).toContain('consumption&usageanalysis');
+
+      // Verify no raw internal metadata strings as primary output
+      expect(pdfText).not.toContain('Returned Row:');
+      expect(pdfText).not.toContain('persistence object');
+      expect(pdfText).not.toContain('aggregation operator');
+    });
+
+    test('verifies all pages contain meaningful content without blank trailing pages', async () => {
+      const res = await request(app)
+        .get(`${baseUri()}/pdf`)
+        .set('Authorization', `Bearer ${tokenA}`)
+        .buffer(true)
+        .parse(binaryParser);
+
+      const pdfStr = res.body.toString('latin1');
+      // Count total pages defined in PDF structure
+      const pageMatches = pdfStr.match(/\/Type\s*\/Page\b/g) || [];
+      expect(pageMatches.length).toBeGreaterThan(0);
+
+      // Verify each page object references a non-empty content stream
+      const streamMatches = pdfStr.match(/stream[\r\n]+([\s\S]*?)[\r\n]+endstream/g) || [];
+      expect(streamMatches.length).toBeGreaterThanOrEqual(pageMatches.length);
+    });
+  });
+
+  describe('XLSX Export', () => {
+    test('workbook opens and Dashboard sheet is the primary sheet', async () => {
+      const res = await request(app)
+        .get(`${baseUri()}/xlsx`)
+        .set('Authorization', `Bearer ${tokenA}`)
+        .buffer(true)
+        .parse(binaryParser);
+
+      expect(res.status).toBe(200);
+      expect(res.body.slice(0, 2).toString()).toBe('PK');
+
+      const sheets = await readXlsxFile(res.body);
+      expect(sheets[0].sheet).toBe('Dashboard');
+      expect(sheets.length).toBeGreaterThan(1);
+    });
+
+    test('Dashboard sheet contains KPI data and clean visual summaries without raw JSON', async () => {
+      const res = await request(app)
+        .get(`${baseUri()}/xlsx`)
+        .set('Authorization', `Bearer ${tokenA}`)
+        .buffer(true)
+        .parse(binaryParser);
+
+      const sheets = await readXlsxFile(res.body);
+      const dashSheet = sheets.find((s) => s.sheet === 'Dashboard');
+      expect(dashSheet).toBeTruthy();
+      expect(dashSheet.data.length).toBeGreaterThan(5);
+
+      const textDump = JSON.stringify(dashSheet.data);
+      expect(textDump).toContain('Smart Meter Analytics Platform');
+      expect(textDump).toContain('Analytical Dashboard');
+      expect(textDump).toContain('Report Information');
+      expect(textDump).toContain('multi-sheet-test.xlsx');
+
+      // Clean representations: no JSON blobs as cell values
+      expect(textDump).not.toContain('{"x":');
+      expect(textDump).not.toContain('{"value":');
+      expect(textDump).not.toContain('Returned Row');
+    });
+
+    test('supporting data sheets exist with clean column data', async () => {
+      const res = await request(app)
+        .get(`${baseUri()}/xlsx`)
+        .set('Authorization', `Bearer ${tokenA}`)
+        .buffer(true)
+        .parse(binaryParser);
+
+      const sheets = await readXlsxFile(res.body);
+      const supportingSheets = sheets.filter((s) => s.sheet.includes('Data') && s.sheet !== 'Dashboard');
+      expect(supportingSheets.length).toBeGreaterThan(0);
+
+      const dataRows = supportingSheets[0].data;
+      expect(dataRows.length).toBeGreaterThan(3);
+
+      const dump = JSON.stringify(dataRows);
+      expect(dump).not.toContain('{"x":');
+      expect(dump).not.toContain('Returned Row');
+    });
+
+    test('workbook contains native Excel chart objects or drawing XML parts', async () => {
+      const res = await request(app)
+        .get(`${baseUri()}/xlsx`)
+        .set('Authorization', `Bearer ${tokenA}`)
+        .buffer(true)
+        .parse(binaryParser);
+
+      const str = res.body.toString('latin1');
+      const hasChartOrDrawing = str.includes('drawings/drawing') || str.includes('charts/chart');
+      expect(hasChartOrDrawing).toBe(true);
+    });
+  });
+
+  describe('CSV Export', () => {
+    test('returns clean analytical schema without internal metadata or JSON blobs', async () => {
+      const res = await request(app)
+        .get(`${baseUri()}/csv`)
+        .set('Authorization', `Bearer ${tokenA}`);
+
+      expect(res.status).toBe(200);
+      expect(res.headers['content-type']).toContain('text/csv');
+
+      const lines = res.text.trim().split('\n');
+      expect(lines[0].trim()).toBe('Section,Visualization,Visualization Type,Dimension,Metric,Aggregation,Category,Value,Description');
+      expect(lines.length).toBeGreaterThan(1);
+
+      // Ensure no raw JSON blobs or debug columns
+      expect(res.text).not.toContain('{"x":');
+      expect(res.text).not.toContain('{"value":');
+      expect(res.text).not.toContain('Returned Row');
+      expect(res.text).not.toContain('Category / X');
+      expect(res.text).not.toContain('Value / Y');
+    });
+
+    test('returns clean Summary CSV with Metric,Value,Unit,Description headers', async () => {
+      const res = await request(app)
+        .get(`${baseUri()}/summary/csv`)
+        .set('Authorization', `Bearer ${tokenA}`);
+
+      expect(res.status).toBe(200);
+      expect(res.headers['content-type']).toContain('text/csv');
+
+      const lines = res.text.trim().split('\n');
+      expect(lines[0].trim()).toBe('Metric,Value,Unit,Description');
+      expect(lines.length).toBeGreaterThan(2);
+
+      expect(res.text).toContain('Total Records');
+      expect(res.text).toContain('Total Columns');
+      expect(res.text).not.toContain('{"x":');
+    });
+  });
+
+  describe('Security and Cross-User Isolation', () => {
+    test('rejects unauthenticated export requests with 401', async () => {
+      expect((await request(app).get(`${baseUri()}/pdf`)).status).toBe(401);
+      expect((await request(app).get(`${baseUri()}/xlsx`)).status).toBe(401);
+      expect((await request(app).get(`${baseUri()}/csv`)).status).toBe(401);
+      expect((await request(app).get(`${baseUri()}/summary/csv`)).status).toBe(401);
+    });
+
+    test('blocks User B from exporting User A dashboard via PDF, XLSX, CSV, or Summary CSV with 403', async () => {
+      const pdfRes = await request(app)
+        .get(`${baseUri()}/pdf`)
+        .set('Authorization', `Bearer ${tokenB}`);
+      expect(pdfRes.status).toBe(403);
+      expect(pdfRes.body.error?.code).toBe('FORBIDDEN');
+
+      const xlsxRes = await request(app)
+        .get(`${baseUri()}/xlsx`)
+        .set('Authorization', `Bearer ${tokenB}`);
+      expect(xlsxRes.status).toBe(403);
+      expect(xlsxRes.body.error?.code).toBe('FORBIDDEN');
+
+      const csvRes = await request(app)
+        .get(`${baseUri()}/csv`)
+        .set('Authorization', `Bearer ${tokenB}`);
+      expect(csvRes.status).toBe(403);
+      expect(csvRes.body.error?.code).toBe('FORBIDDEN');
+
+      const summaryCsvRes = await request(app)
+        .get(`${baseUri()}/summary/csv`)
+        .set('Authorization', `Bearer ${tokenB}`);
+      expect(summaryCsvRes.status).toBe(403);
+      expect(summaryCsvRes.body.error?.code).toBe('FORBIDDEN');
+    });
+  });
+});

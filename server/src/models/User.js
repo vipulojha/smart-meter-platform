@@ -20,6 +20,14 @@ const userSchema = new mongoose.Schema(
       required: true,
       select: false,
     },
+    resetPasswordToken: {
+      type: String,
+      select: false,
+    },
+    resetPasswordExpires: {
+      type: Date,
+      select: false,
+    },
     role: {
       type: String,
       enum: ['ADMIN', 'MANAGER', 'ANALYST', 'VIEWER'],
@@ -31,6 +39,33 @@ const userSchema = new mongoose.Schema(
       enum: ['ACTIVE', 'DISABLED'],
       default: 'ACTIVE',
       required: true,
+    },
+    notificationPreferences: {
+      uploads: {
+        type: Boolean,
+        default: true,
+        required: true,
+      },
+      qualityAlerts: {
+        type: Boolean,
+        default: true,
+        required: true,
+      },
+      reportStatus: {
+        type: Boolean,
+        default: true,
+        required: true,
+      },
+      schemaChanges: {
+        type: Boolean,
+        default: true,
+        required: true,
+      },
+      system: {
+        type: Boolean,
+        default: true,
+        required: true,
+      },
     },
   },
   {

@@ -3,33 +3,25 @@ import BrandLogo from '../components/auth/BrandLogo';
 
 export default function AuthLayout() {
   return (
-    <main className="min-h-screen bg-base-200 px-4 py-10 text-base-content sm:px-6 lg:px-8">
-      <div className="mx-auto flex min-h-[calc(100vh-5rem)] w-full max-w-6xl items-center justify-center">
-        <div className="grid w-full gap-6 lg:grid-cols-[1.1fr_0.9fr] lg:gap-10">
-          <section className="flex flex-col justify-center gap-6 rounded-3xl border border-base-300 bg-base-100 p-8 shadow-sm sm:p-10">
-            <Link to="/dashboard" className="inline-flex w-fit items-center gap-3">
-              <BrandLogo />
-              <div>
-                <div className="text-xs font-semibold uppercase tracking-[0.24em] text-primary">
-                  Smart Meter Platform
-                </div>
-                <div className="text-sm text-base-content/60">Operations Console</div>
-              </div>
-            </Link>
-            <div className="space-y-3">
-              <h1 className="max-w-md text-3xl font-semibold tracking-tight sm:text-4xl">
-                Enterprise access for the Smart Meter Platform
-              </h1>
-              <p className="max-w-xl text-sm leading-6 text-base-content/70 sm:text-base">
-                A clean authentication foundation for future login, recovery, and access control flows.
-              </p>
+    <main className="grid min-h-screen place-items-center bg-background px-4 py-10 text-on-surface sm:px-6">
+      <div className="page-enter w-full max-w-md space-y-6">
+        <div className="flex flex-col items-center text-center space-y-2">
+          <Link
+            to="/login"
+            className="flex items-center gap-3 rounded-xl p-1 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+            aria-label="Smart Meter Platform"
+          >
+            <BrandLogo />
+            <div className="text-left">
+              <div className="text-base font-bold tracking-tight text-on-surface">Smart Meter Platform</div>
+              <div className="text-xs font-medium text-on-surface-variant">Operations & Analytical Intelligence</div>
             </div>
-          </section>
-
-          <section className="flex items-center justify-center">
-            <Outlet />
-          </section>
+          </Link>
         </div>
+        <Outlet />
+        <footer className="text-center text-xs text-on-surface-variant/70">
+          Precision Slate • Enterprise Meter Analytics & Operations
+        </footer>
       </div>
     </main>
   );

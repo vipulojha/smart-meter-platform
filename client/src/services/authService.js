@@ -1,26 +1,13 @@
-import axios from 'axios';
 import { authStorage } from './authStorage';
+import { apiClient } from './apiClient';
 
-const api = axios.create({
-  baseURL: import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000',
-  headers: {
-    'Content-Type': 'application/json',
-  },
-});
-
-api.interceptors.request.use((config) => {
-  const token = authStorage.getToken();
-
-  if (token) {
-    config.headers = config.headers || {};
-    config.headers.Authorization = `Bearer ${token}`;
-  }
-
-  return config;
-});
+export async function register({ name, email, password }) {
+  const response = await apiClient.post('/api/auth/register', { name, email, password });
+  return response.data;
+}
 
 export async function login({ email, password }) {
-  const response = await api.post('/api/auth/login', { email, password });
+  const response = await apiClient.post('/api/auth/login', { email, password });
   const { token, user } = response.data;
 
   authStorage.setToken(token);
@@ -31,7 +18,7 @@ export async function login({ email, password }) {
 
 export async function logout() {
   try {
-    await api.post('/api/auth/logout');
+    await apiClient.post('/api/auth/logout');
   } finally {
     authStorage.clearAll();
   }
@@ -43,7 +30,7 @@ export async function getCurrentUser() {
     return null;
   }
 
-  const response = await api.get('/api/auth/me');
+  const response = await apiClient.get('/api/auth/me');
   const user = response.data.user;
   authStorage.setUser(user);
   return user;
@@ -51,4 +38,17 @@ export async function getCurrentUser() {
 
 export function getStoredAuthUser() {
   return authStorage.getUser();
+}
+
+export async function requestForgotPassword(email) {
+  const response = await apiClient.post('/api/auth/forgot-password', { email });
+  return response.data;
+}
+
+export async function resetPasswordWithToken({ token, newPassword }) {
+  const response = await apiClient.post('/api/auth/reset-password', {
+    token,
+    password: newPassword,
+  });
+  return response.data;
 }

@@ -10,7 +10,19 @@
     "dev": "cd client && C:\\Progra~1\\nodejs\\node.exe ..\\node_modules\\vite\\bin\\vite.js",
     "build": "cd client && C:\\Progra~1\\nodejs\\node.exe ..\\node_modules\\vite\\bin\\vite.js build",
     "start": "cd server && C:\\Progra~1\\nodejs\\node.exe src\\server.js",
+    "test": "C:\\Progra~1\\nodejs\\node.exe .\\node_modules\\vitest\\vitest.mjs run",
+    "test:watch": "C:\\Progra~1\\nodejs\\node.exe .\\node_modules\\vitest\\vitest.mjs",
+    "test:coverage": "C:\\Progra~1\\nodejs\\node.exe .\\node_modules\\vitest\\vitest.mjs run --coverage",
     "lint": "cd client && C:\\Progra~1\\nodejs\\node.exe ..\\node_modules\\eslint\\bin\\eslint.js . && cd ..\\server && C:\\Progra~1\\nodejs\\node.exe ..\\node_modules\\eslint\\bin\\eslint.js .",
     "format": "cd client && C:\\Progra~1\\nodejs\\node.exe ..\\node_modules\\prettier\\bin\\prettier.cjs . --check && cd ..\\server && C:\\Progra~1\\nodejs\\node.exe ..\\node_modules\\prettier\\bin\\prettier.cjs . --check"
+  },
+  "devDependencies": {
+    "@testing-library/jest-dom": "^7.0.1",
+    "@testing-library/react": "^16.3.2",
+    "@testing-library/user-event": "^14.6.5",
+    "@vitest/coverage-v8": "^4.1.11",
+    "jsdom": "^30.0.1",
+    "supertest": "^7.2.2",
+    "vitest": "^4.1.11"
   }
 }

@@ -20,9 +20,9 @@ export default function FileDropzone({ accept, onFileSelect, disabled = false })
   return (
     <div
       className={[
-        'rounded-3xl border-2 border-dashed bg-base-100 p-6 transition-colors sm:p-8',
-        isDragging ? 'border-primary bg-primary/5' : 'border-base-300',
-        disabled ? 'opacity-60' : '',
+        'flex min-h-52 items-center justify-center rounded-lg border border-dashed p-6 transition-colors duration-150 sm:p-8',
+        isDragging ? 'border-primary bg-primary/10' : 'border-outline-variant/50 bg-surface-container-lowest',
+        disabled ? 'opacity-60 cursor-not-allowed' : '',
       ].join(' ')}
       onDragOver={(event) => {
         event.preventDefault();
@@ -45,20 +45,22 @@ export default function FileDropzone({ accept, onFileSelect, disabled = false })
         onChange={(event) => handleFiles(event.target.files)}
         disabled={disabled}
       />
-      <div className="flex flex-col items-center gap-4 text-center">
-        <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-base-200 text-primary">
-          <span className="text-2xl">⇪</span>
+      <div className="flex flex-col items-center gap-3 text-center">
+        <div className="flex h-11 w-11 items-center justify-center rounded-lg border border-outline-variant/30 bg-surface-container-low text-primary shadow-xs" aria-hidden="true">
+          <span className="material-symbols-outlined text-[22px]">cloud_upload</span>
         </div>
         <div className="space-y-1">
-          <p className="text-lg font-semibold">Drag and drop a file here</p>
-          <p className="text-sm text-base-content/60">CSV and XLSX files only, up to 25 MB.</p>
+          <p className="text-sm font-bold text-on-surface">Drag and drop your dataset</p>
+          <p className="max-w-sm text-xs text-on-surface-variant">
+            Upload CSV or Excel files to automatically infer schema, profile quality, and synthesize visual models.
+          </p>
         </div>
-        <div className="flex flex-wrap items-center justify-center gap-3">
-          <Button onClick={openPicker} disabled={disabled} variant="primary">
+        <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+          <Button onClick={openPicker} disabled={disabled} variant="primary" size="sm">
             Browse files
           </Button>
-          <Badge variant="info" className="badge-outline">
-            Supported: CSV, XLSX
+          <Badge variant="neutral">
+            CSV · XLSX · up to 25 MB
           </Badge>
         </div>
       </div>
