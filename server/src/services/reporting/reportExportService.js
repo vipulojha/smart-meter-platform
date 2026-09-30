@@ -13,13 +13,20 @@ const EXPORTER_PY = path.join(__dirname, 'openpyxl_exporter.py');
 
 const MAX_EXPORT_ROWS = 500;
 
+// Excel opens BOM-less UTF-8 CSVs using the system ANSI code page, which mangles
+// the en dashes and currency symbols these reports contain. Prefix a UTF-8 BOM
+// so spreadsheet apps read the file as UTF-8.
+function toCsvBuffer(csv) {
+  return Buffer.from(`\uFEFF${csv}`, 'utf8');
+}
+
 export function createReportCsv(reportData) {
   if (reportData.header?.reportType === 'analytics') {
     return buildAnalyticsCsv(reportData.report);
   }
   const sheets = buildWorkbook(reportData);
   const csv = Papa.unparse(sheets[0]?.data || []);
-  return Buffer.from(csv, 'utf8');
+  return toCsvBuffer(csv);
 }
 
 export function createSummaryCsv(reportData) {
@@ -76,7 +83,7 @@ export function createSummaryCsv(reportData) {
     fields: ['Metric', 'Value', 'Unit', 'Description'],
     data: rows,
   });
-  return Buffer.from(csv, 'utf8');
+  return toCsvBuffer(csv);
 }
 
 export async function createReportXlsx(reportData) {
@@ -245,7 +252,7 @@ function buildAnalyticsCsv(report) {
   });
 
   const csv = Papa.unparse({ fields: headers, data: rows });
-  return Buffer.from(csv, 'utf8');
+  return toCsvBuffer(csv);
 }
 
 function buildWorkbook(reportData) {

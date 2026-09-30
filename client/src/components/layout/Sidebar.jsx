@@ -118,13 +118,12 @@ export default function Sidebar({ collapsed, onCollapseToggle }) {
           <div className="flex items-center justify-between rounded-lg bg-surface-container-low p-2 text-xs border border-outline-variant/20">
             <div className="flex items-center gap-1.5 font-medium text-on-surface">
               <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
-              <span className="font-mono text-[11px]">Telemetry Live</span>
+              <span className="font-mono text-[11px]">Service Online</span>
             </div>
-            <span className="font-mono text-[11px] text-on-surface-variant">99.98%</span>
           </div>
         ) : (
           <div className="flex justify-center py-1">
-            <span className="h-2 w-2 rounded-full bg-emerald-500" title="Telemetry Live: 99.98%" />
+            <span className="h-2 w-2 rounded-full bg-emerald-500" title="Service Online" />
           </div>
         )}
       </div>

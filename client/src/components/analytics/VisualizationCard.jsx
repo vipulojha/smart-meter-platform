@@ -32,6 +32,20 @@ function formatValue(value) {
   return value.toLocaleString(undefined, { maximumFractionDigits });
 }
 
+function formatAxisTick(val) {
+  if (val == null) return '';
+  if (typeof val === 'string' && /^\d{4}-\d{2}-\d{2}/.test(val)) {
+    const d = new Date(val);
+    if (!Number.isNaN(d.getTime())) {
+      return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+    }
+  }
+  if (typeof val === 'string' && val.length > 16) {
+    return `${val.slice(0, 15)}…`;
+  }
+  return val;
+}
+
 function pivotData(data) {
   const legends = [...new Set(data.map((row) => row.legend).filter((value) => value != null))];
   if (!legends.length) return { rows: data, series: ['value'] };
@@ -127,19 +141,21 @@ export default function VisualizationCard({
               </span>
             )}
           </div>
-          {contextText ? (
+          {contextText && visual.type !== 'kpi' ? (
             <p className="mt-1 text-[11px] text-on-surface-variant font-normal leading-relaxed line-clamp-2" title={contextText}>
               {contextText}
             </p>
           ) : null}
-          <div className="mt-1 flex items-center gap-1.5 flex-wrap">
-            <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-secondary-container/70 text-on-secondary-container">
-              {CHART_TYPE_LABELS[visual.type] || visual.type}
-            </span>
-            <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-surface-container text-on-surface-variant">
-              {AGGREGATION_LABELS[visual.aggregation] || visual.aggregation}
-            </span>
-          </div>
+          {visual.type !== 'kpi' && (
+            <div className="mt-1 flex items-center gap-1.5 flex-wrap">
+              <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-secondary-container/70 text-on-secondary-container">
+                {CHART_TYPE_LABELS[visual.type] || visual.type}
+              </span>
+              <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-surface-container text-on-surface-variant">
+                {AGGREGATION_LABELS[visual.aggregation] || visual.aggregation}
+              </span>
+            </div>
+          )}
         </button>
         {!readOnly ? (
           <div className="flex items-center gap-1 shrink-0">
@@ -252,7 +268,7 @@ function Visual({ visual, result, pivoted }) {
       <ResponsiveContainer width="100%" height={260}>
         <Chart data={pivoted.rows} margin={{ top: 12, right: 18, bottom: 20, left: 0 }}>
           <CartesianGrid strokeDasharray="3 3" />
-          <XAxis dataKey="x" minTickGap={24} />
+          <XAxis dataKey="x" minTickGap={24} tickFormatter={formatAxisTick} />
           <YAxis tickFormatter={formatValue} width={64} />
           <Tooltip formatter={formatValue} />
           {visual.options?.showLegend !== false ? <Legend /> : null}
@@ -269,8 +285,8 @@ function Visual({ visual, result, pivoted }) {
     <ResponsiveContainer width="100%" height={260}>
       <BarChart data={data} layout={horizontal ? 'vertical' : 'horizontal'} margin={{ top: 12, right: 18, bottom: 24, left: horizontal ? 44 : 0 }}>
         <CartesianGrid strokeDasharray="3 3" />
-        {horizontal ? <XAxis type="number" tickFormatter={formatValue} /> : <XAxis dataKey="x" type="category" minTickGap={16} />}
-        {horizontal ? <YAxis dataKey="x" type="category" width={90} /> : <YAxis tickFormatter={formatValue} width={64} />}
+        {horizontal ? <XAxis type="number" tickFormatter={formatValue} /> : <XAxis dataKey="x" type="category" minTickGap={16} tickFormatter={formatAxisTick} />}
+        {horizontal ? <YAxis dataKey="x" type="category" width={100} tickFormatter={formatAxisTick} /> : <YAxis tickFormatter={formatValue} width={64} />}
         <Tooltip formatter={formatValue} />
         {visual.options?.showLegend !== false ? <Legend /> : null}
         {series.map((seriesKey, index) => <Bar key={seriesKey} dataKey={seriesKey} stackId={visual.options?.stacked ? 'stack' : undefined} fill={COLORS[index % COLORS.length]} radius={[4, 4, 0, 0]} isAnimationActive={false} />)}

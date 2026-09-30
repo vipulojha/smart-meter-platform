@@ -5,7 +5,7 @@ export default function PageHeader({ title, subtitle, actions = null }) {
         <h1 className="text-xl font-bold tracking-tight text-on-surface sm:text-2xl">{title}</h1>
         {subtitle ? <p className="max-w-3xl text-xs sm:text-sm text-on-surface-variant leading-relaxed">{subtitle}</p> : null}
       </div>
-      {actions ? <div className="flex flex-wrap items-center gap-2 shrink-0">{actions}</div> : null}
+      {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
     </header>
   );
 }

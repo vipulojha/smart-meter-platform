@@ -184,7 +184,7 @@ export default function DashboardPage() {
     <Section className="space-y-6">
       <PageHeader
         title="Dashboard"
-        subtitle="Operational telemetry overview, health indicators, and high-value analytical highlights."
+        subtitle="Your datasets at a glance, with recent uploads and their dashboard status."
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <Button as={Link} to="/analytics" variant="outline" size="sm">
@@ -272,9 +272,9 @@ export default function DashboardPage() {
       ) : null}
 
       {/* Recent Datasets & Latest Profile Grid */}
-      <div className="grid gap-6 xl:grid-cols-[1.6fr_1fr] items-start">
+      <div className="grid min-w-0 gap-6 xl:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)] items-start">
         {/* Recent Uploads Table Card */}
-        <Card>
+        <Card className="min-w-0">
           <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <h3 className="text-sm font-bold text-on-surface">Recent uploads</h3>
@@ -377,7 +377,7 @@ export default function DashboardPage() {
         </Card>
 
         {/* Latest Dataset Health Card */}
-        <Card>
+        <Card className="min-w-0">
           <CardHeader>
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-bold text-on-surface">Latest dataset insight</h3>

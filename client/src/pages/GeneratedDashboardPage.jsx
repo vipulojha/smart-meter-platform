@@ -5,6 +5,7 @@ import { fetchUploads } from '../services/uploadService';
 import {
   fetchAnalyticsMetadata,
   fetchAnalyticsWorkspace,
+  fetchMeterDrilldown,
   fetchRecommendedVisuals,
   persistAnalyticsWorkspace,
   runAnalyticsQuery,
@@ -22,78 +23,28 @@ import Modal from '../components/ui/Modal';
 import VisualizationCard from '../components/analytics/VisualizationCard';
 import DatasetWorkflow from '../components/datasets/DatasetWorkflow';
 
-const SECTION_CONFIG = {
-  overview: {
-    id: 'overview',
-    label: 'Overview & Key Metrics',
-    icon: 'dashboard',
-    description: 'Core dataset totals, active entities, and summary metrics.',
-  },
-  consumption: {
-    id: 'consumption',
-    label: 'Consumption & Usage Analysis',
-    icon: 'monitoring',
-    description: 'Temporal trends, volume distributions, and high-demand rankings.',
-  },
-  health: {
-    id: 'health',
-    label: 'Health & Telemetry',
-    icon: 'vital_signs',
-    description: 'Battery voltage, signal strength (RSSI), temperature, and device operational integrity.',
-  },
-  events: {
-    id: 'events',
-    label: 'Events & Status',
-    icon: 'warning',
-    description: 'Operational events, status indicators, alarms, and categoric states.',
-  },
-  operations: {
-    id: 'operations',
-    label: 'Operations & Financial',
-    icon: 'account_balance',
-    description: 'Tariff classifications, account balance distributions, and operational categories.',
-  },
-  exceptions: {
-    id: 'exceptions',
-    label: 'Meter Exceptions & Attention',
-    icon: 'priority_high',
-    description: 'Meters with active operational flags (SOV Stuck, Low Battery, Low Balance, E-Balance, Temperature breaches).',
-  },
-  data_quality: {
-    id: 'data_quality',
-    label: 'Data Quality & Records',
-    icon: 'query_stats',
-    description: 'Field distributions, cardinality comparisons, and record integrity.',
-  },
+import {
+  CANONICAL_SECTION_KEYS,
+  curateDashboardVisuals,
+  getAdaptiveSectionConfig,
+  resolveVisualSection,
+} from '../utils/dashboardPrioritizer';
+
+const SECTION_ORDER = CANONICAL_SECTION_KEYS;
+
+/**
+ * Exception filter chips map to server-owned flag codes, so the filter is
+ * evaluated by the same evaluator that produced the counts.
+ */
+const EXCEPTION_FILTER_FLAGS = {
+  all: null,
+  sov_stuck: 'sov_stuck',
+  low_battery: 'low_battery',
+  low_balance: 'low_balance',
+  e_balance: 'e_balance_active',
+  high_temp: 'high_temp',
+  inactive: 'inactive_on_latest_date',
 };
-
-const SECTION_ORDER = ['overview', 'consumption', 'health', 'events', 'operations', 'exceptions', 'data_quality'];
-
-function normalizeSectionKey(rawSection) {
-  if (!rawSection || typeof rawSection !== 'string') return null;
-  const s = rawSection.trim().toLowerCase();
-  if (s === 'overview' || s === 'kpis' || s === 'kpi') return 'overview';
-  if (s === 'consumption' || s === 'metrics & trends' || s === 'metrics' || s === 'trends' || s === 'usage') return 'consumption';
-  if (s === 'health' || s === 'telemetry' || s === 'meter health & telemetry' || s === 'health & telemetry') return 'health';
-  if (s === 'events' || s === 'status' || s === 'events & status' || s === 'events, status & alarms') return 'events';
-  if (s === 'operations' || s === 'financial' || s === 'operations & financial' || s === 'operational breakdown') return 'operations';
-  if (s === 'data quality' || s === 'data_quality' || s === 'quality' || s === 'records') return 'data_quality';
-  if (SECTION_CONFIG[s]) return s;
-  return null;
-}
-
-function resolveVisualSection(visual) {
-  if (visual.type === 'kpi') return 'overview';
-  const fromSection = normalizeSectionKey(visual.section);
-  if (fromSection) return fromSection;
-
-  const text = `${visual.title || ''} ${visual.xField || ''} ${visual.yField || ''}`.toLowerCase();
-  if (/volt|batt|rssi|signal|temp|health|loss/i.test(text)) return 'health';
-  if (/status|event|tamper|valve|alarm|error|code|state/i.test(text)) return 'events';
-  if (/tariff|balance|account|rate|cost|charge|billing|amount|price|due/i.test(text)) return 'operations';
-  if (/consum|volume|flow|usage|m3|cubic|kwh|demand/i.test(text)) return 'consumption';
-  return 'data_quality';
-}
 
 export default function GeneratedDashboardPage() {
   const navigate = useNavigate();
@@ -116,6 +67,11 @@ export default function GeneratedDashboardPage() {
   const [exceptionFilter, setExceptionFilter] = useState('all');
   const [exceptionSearch, setExceptionSearch] = useState('');
   const [selectedMeter, setSelectedMeter] = useState(null);
+  const [drilldown, setDrilldown] = useState(null);
+  const [drilldownLoading, setDrilldownLoading] = useState(false);
+  const [drilldownError, setDrilldownError] = useState('');
+  const [drilldownPage, setDrilldownPage] = useState(1);
+  const DRILLDOWN_PAGE_SIZE = 50;
 
   // 1. Load uploads
   useEffect(() => {
@@ -273,110 +229,9 @@ export default function GeneratedDashboardPage() {
     }
   };
 
-  // Group visuals by section
-  const groupedVisuals = useMemo(() => {
-    const groups = {};
-    SECTION_ORDER.forEach((key) => {
-      groups[key] = [];
-    });
-    visuals.forEach((visual) => {
-      const sec = resolveVisualSection(visual);
-      if (!groups[sec]) groups[sec] = [];
-      groups[sec].push(visual);
-    });
-    return groups;
-  }, [visuals]);
+  const [viewMode, setViewMode] = useState('curated');
 
   const selectedUpload = uploads.find((u) => u.id === uploadId);
-  const activeSections = useMemo(() => {
-    return SECTION_ORDER.filter((key) => {
-      if (key === 'exceptions') {
-        return Boolean(metadata?.operationalSummary?.exceptions?.length);
-      }
-      return groupedVisuals[key]?.length > 0;
-    });
-  }, [groupedVisuals, metadata]);
-
-  const exceptionsList = useMemo(() => metadata?.operationalSummary?.exceptions || [], [metadata]);
-  const filteredExceptions = useMemo(() => {
-    let list = exceptionsList;
-    if (exceptionFilter === 'sov_stuck') {
-      list = list.filter((e) => e.flags?.includes('SOV Stuck') || e.sovStatus === 'SOV Stuck');
-    } else if (exceptionFilter === 'low_battery') {
-      list = list.filter((e) => e.flags?.includes('Low Battery'));
-    } else if (exceptionFilter === 'low_balance') {
-      list = list.filter((e) => e.flags?.includes('Low Balance'));
-    } else if (exceptionFilter === 'e_balance') {
-      list = list.filter((e) => e.flags?.includes('E-Balance Active'));
-    } else if (exceptionFilter === 'high_temp') {
-      list = list.filter((e) => e.flags?.includes('High Temp'));
-    } else if (exceptionFilter === 'inactive') {
-      list = list.filter((e) => e.flags?.includes('Inactive on Latest Date'));
-    }
-
-    if (exceptionSearch.trim()) {
-      const q = exceptionSearch.trim().toLowerCase();
-      list = list.filter((e) => e.meterId.toLowerCase().includes(q));
-    }
-    return list;
-  }, [exceptionsList, exceptionFilter, exceptionSearch]);
-
-  const isConsumptionDomain = useMemo(() => {
-    return visuals.some((v) => /consum|volume|flow|usage|m3|kwh|meter/i.test(`${v.title || ''} ${v.yField || ''} ${v.xField || ''}`));
-  }, [visuals]);
-
-  const hasFinancialFields = useMemo(() => {
-    return visuals.some((v) => /tariff|balance|account|rate|cost|price|billing/i.test(`${v.title || ''} ${v.yField || ''} ${v.xField || ''}`));
-  }, [visuals]);
-
-  const sectionConfig = useMemo(() => ({
-    overview: {
-      id: 'overview',
-      label: 'Overview & Key Metrics',
-      icon: 'dashboard',
-      description: 'Core dataset totals, active entities, and summary metrics.',
-    },
-    consumption: {
-      id: 'consumption',
-      label: isConsumptionDomain ? 'Consumption & Usage' : 'Metrics & Trends',
-      icon: isConsumptionDomain ? 'monitoring' : 'trending_up',
-      description: isConsumptionDomain
-        ? 'Temporal trends, volume distributions, and high-demand rankings.'
-        : 'Temporal trends, volume distributions, and ranked entity metrics.',
-    },
-    health: {
-      id: 'health',
-      label: 'Health & Telemetry',
-      icon: 'vital_signs',
-      description: 'Battery voltage, signal strength (RSSI), temperature, and device operational integrity.',
-    },
-    events: {
-      id: 'events',
-      label: 'Events & Status',
-      icon: 'warning',
-      description: 'Operational events, status indicators, alarms, and categoric states.',
-    },
-    operations: {
-      id: 'operations',
-      label: hasFinancialFields ? 'Operations & Financial' : 'Operational Breakdown',
-      icon: hasFinancialFields ? 'account_balance' : 'hub',
-      description: hasFinancialFields
-        ? 'Tariff classifications, account balance distributions, and billing categories.'
-        : 'Categorical dimensions, operational attributes, and subgroup distributions.',
-    },
-    exceptions: {
-      id: 'exceptions',
-      label: 'Meter Exceptions & Attention',
-      icon: 'priority_high',
-      description: 'Meters with active operational flags (SOV Stuck, Low Battery, Low Balance, E-Balance, Temperature breaches).',
-    },
-    data_quality: {
-      id: 'data_quality',
-      label: 'Data Quality & Records',
-      icon: 'query_stats',
-      description: 'Field distributions, cardinality comparisons, and record integrity.',
-    },
-  }), [isConsumptionDomain, hasFinancialFields]);
 
   const currentSheetData = useMemo(() => {
     return metadata?.sheets?.find((s) => s.sheetName === sheetName);
@@ -396,6 +251,185 @@ export default function GeneratedDashboardPage() {
     }
     return null;
   }, [currentSheetData, metadata]);
+
+  const isSgm = Boolean(metadata?.domainProfile?.id === 'sgm' || metadata?.domainMode?.startsWith('sgm'));
+  const hasTemporal = Boolean(currentSheetData?.fields?.some((f) => f.classification === 'datetime') || dateRange);
+
+  const isConsumptionDomain = useMemo(() => {
+    return visuals.some((v) => /consum|volume|flow|usage|m3|kwh|meter/i.test(`${v.title || ''} ${v.yField || ''} ${v.xField || ''}`));
+  }, [visuals]);
+
+  const hasFinancialFields = useMemo(() => {
+    return visuals.some((v) => /tariff|balance|account|rate|cost|price|billing/i.test(`${v.title || ''} ${v.yField || ''} ${v.xField || ''}`));
+  }, [visuals]);
+
+  const { curatedVisuals, isCurated, primaryVisualId } = useMemo(() => {
+    return curateDashboardVisuals(visuals, {
+      isSgm,
+      rowCount,
+    });
+  }, [visuals, isSgm, rowCount]);
+
+  const displayedVisuals = useMemo(() => {
+    if (viewMode === 'all' || !isCurated) {
+      return visuals;
+    }
+    return curatedVisuals;
+  }, [viewMode, isCurated, visuals, curatedVisuals]);
+
+  // Group displayed visuals by canonical section
+  const groupedVisuals = useMemo(() => {
+    const groups = {};
+    SECTION_ORDER.forEach((key) => {
+      groups[key] = [];
+    });
+    displayedVisuals.forEach((visual) => {
+      const sec = resolveVisualSection(visual, isSgm);
+      if (!groups[sec]) groups[sec] = [];
+      groups[sec].push(visual);
+    });
+    return groups;
+  }, [displayedVisuals, isSgm]);
+
+  const sectionConfig = useMemo(() => {
+    return getAdaptiveSectionConfig({
+      isSgm,
+      hasTemporal,
+      isConsumptionDomain,
+      hasFinancialFields,
+    });
+  }, [isSgm, hasTemporal, isConsumptionDomain, hasFinancialFields]);
+
+  const activeSections = useMemo(() => {
+    return SECTION_ORDER.filter((key) => {
+      if (key === 'exceptions') {
+        return Boolean(metadata?.operationalSummary?.exceptions?.length);
+      }
+      return groupedVisuals[key]?.length > 0;
+    });
+  }, [groupedVisuals, metadata]);
+
+  // The server owns the filtered population, so the count shown in the section
+  // header comes from the drilldown response and falls back to the observed
+  // exception count published in metadata.
+  const exceptionsList = useMemo(() => metadata?.operationalSummary?.exceptions || [], [metadata]);
+  const observedExceptionCount = metadata?.operationalSummary?.exceptionCount ?? exceptionsList.length;
+  const drilldownPagination = drilldown?.pagination || null;
+  const drilldownTotalCount = drilldownPagination?.total ?? observedExceptionCount;
+
+  useEffect(() => {
+    setDrilldownPage(1);
+  }, [exceptionFilter, exceptionSearch]);
+
+  // Meter-level investigation is a bounded server query. The client never
+  // receives the full observed population, so filtering, searching, and paging
+  // all happen server side against the same flag evaluator as the counts.
+  useEffect(() => {
+    if (!uploadId || !metadata?.operationalSummary) {
+      setDrilldown(null);
+      return undefined;
+    }
+
+    let active = true;
+    const flagCode = EXCEPTION_FILTER_FLAGS[exceptionFilter] ?? null;
+    setDrilldownLoading(true);
+    setDrilldownError('');
+
+    const handle = setTimeout(() => {
+      fetchMeterDrilldown(uploadId, {
+        page: drilldownPage,
+        pageSize: DRILLDOWN_PAGE_SIZE,
+        onlyExceptions: true,
+        search: exceptionSearch.trim() || undefined,
+        flags: flagCode || undefined,
+      })
+        .then((result) => {
+          if (!active) return;
+          setDrilldown(result);
+        })
+        .catch((error) => {
+          if (!active) return;
+          setDrilldown(null);
+          setDrilldownError(getApiErrorMessage(error, 'Failed to load meter investigation data.'));
+        })
+        .finally(() => {
+          if (active) setDrilldownLoading(false);
+        });
+    }, 250);
+
+    return () => {
+      active = false;
+      clearTimeout(handle);
+    };
+  }, [drilldownPage, exceptionFilter, exceptionSearch, metadata?.operationalSummary, uploadId]);
+
+  // The drilldown item shape is mapped onto the display shape the existing
+  // table and diagnose modal already consume.
+  const filteredExceptions = useMemo(() => {
+    const items = drilldown?.items || [];
+    return items.map((item) => ({
+      meterId: item.meterId,
+      latestDateTime: [item.lastSeen, item.lastSeenTime].filter(Boolean).join(' ') || '—',
+      dateRx: item.lastSeen,
+      timeRx: item.lastSeenTime,
+      reportingOnLatestDate: item.reportingOnLatestDate,
+      sovStatus: item.sovStatus,
+      batteryVoltage: item.batteryVoltageV,
+      accountBalance: item.accountBalanceInr,
+      eBalance: item.eBalanceInr,
+      temperature: item.temperatureC,
+      rssi: item.rssiRaw,
+      gasConsumption: item.gasConsumptionM3,
+      totalConsumption: item.totalConsumptionM3,
+      tariff: item.tariff,
+      tamperIndicators: item.tamperIndicators,
+      flags: item.flags,
+      flagCodes: item.flagCodes,
+      exceptionCount: item.exceptionCount,
+    }));
+  }, [drilldown]);
+
+  // Observed meter count and thresholds are server-owned. Older workspaces may
+  // still carry the pre-rename `installedMeters` shape, so accept it as a
+  // fallback rather than rendering NaN.
+  const observedMeterCount = metadata?.operationalSummary?.observedMeters
+    ?? metadata?.operationalSummary?.installedMeters
+    ?? 0;
+
+  const resolveThreshold = (key) => metadata?.operationalThresholds?.[key]
+    ?? metadata?.operationalSummary?.thresholds?.[key]
+    ?? null;
+
+  const thresholdLabel = (key, unit, fallback) => {
+    const value = resolveThreshold(key);
+    if (value == null) return fallback;
+    return `< ${value} ${unit}`;
+  };
+
+  // Row-level highlight helpers. Each returns false when the server did not
+  // publish a threshold, so a missing rule never renders as a violation.
+  const isBelowThreshold = (value, key) => {
+    const limit = resolveThreshold(key);
+    return value != null && limit != null && value < limit;
+  };
+
+  const isAboveThreshold = (value, key) => {
+    const limit = resolveThreshold(key);
+    return value != null && limit != null && value > limit;
+  };
+
+  // The source RSSI column is an unsigned raw reading. The only detectable
+  // signal condition is the zero placeholder, so no dBm comparison is used.
+  const isUnmeasuredSignal = (value) => {
+    const zero = resolveThreshold('UNMEASURED_SIGNAL_RSSI_RAW');
+    return value != null && (zero == null ? value === 0 : value === zero);
+  };
+
+  const formatRawRssi = (value) => {
+    if (value == null) return '—';
+    if (isUnmeasuredSignal(value)) return `${value} (unmeasured)`;
+    return `${value} (raw)`;
+  };
 
   const formattedTimestamp = workspaceMeta?.analysisUpdatedAt
     ? new Date(workspaceMeta.analysisUpdatedAt).toLocaleDateString(undefined, {
@@ -422,7 +456,9 @@ export default function GeneratedDashboardPage() {
       {/* Page Header */}
       <PageHeader
         title="Analytical Dashboard"
-        subtitle="Comprehensive automated insights, telemetry trends, and operational metrics."
+        subtitle={isSgm
+          ? 'Comprehensive automated insights, telemetry trends, and operational metrics.'
+          : 'Key metrics, trends, and breakdowns derived from this dataset.'}
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <Button
@@ -455,7 +491,7 @@ export default function GeneratedDashboardPage() {
               <span className="material-symbols-outlined text-sm" aria-hidden="true">tune</span>
               <span>Customize in Studio</span>
             </Button>
-            <div className="flex items-center gap-1 rounded-md border border-outline-variant/40 bg-surface-container-low px-2 py-1 shadow-2xs">
+            <div className="flex flex-wrap items-center gap-1 rounded-md border border-outline-variant/40 bg-surface-container-low px-2 py-1 shadow-2xs">
               <span className="text-[11px] font-bold text-on-surface-variant flex items-center gap-1 pr-1.5 border-r border-outline-variant/30">
                 <span className="material-symbols-outlined text-[15px] text-primary" aria-hidden="true">ios_share</span>
                 <span>Export Dashboard</span>
@@ -600,20 +636,21 @@ export default function GeneratedDashboardPage() {
               <div className="flex items-center gap-2">
                 <span className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
                   <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
-                  <span>{metadata.operationalSummary.activeReportingMeters} / {metadata.operationalSummary.installedMeters} Meters Reporting Telemetry ({metadata.operationalSummary.activeReportingPercentage}%)</span>
+                  <span>{metadata.operationalSummary.activeReportingMeters} / {observedMeterCount} observed meters reported on {metadata.operationalSummary.reportingDate} ({metadata.operationalSummary.activeReportingPercentage}%)</span>
                 </span>
               </div>
             </div>
 
-            {/* 7 Domain KPI Cards */}
+            {/* Observed-fleet KPI cards. Thresholds come from the server so the
+                client never hardcodes a rule that the server can change. */}
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-7">
               <div className="rounded-lg border border-outline-variant/30 bg-surface p-3 shadow-2xs">
                 <div className="text-[11px] font-semibold text-on-surface-variant flex items-center justify-between">
-                  <span>Installed Fleet</span>
+                  <span>Observed Meters</span>
                   <span className="material-symbols-outlined text-[15px] text-primary" aria-hidden="true">inventory_2</span>
                 </div>
-                <div className="mt-1 text-xl font-bold text-on-surface">{metadata.operationalSummary.installedMeters}</div>
-                <div className="text-[10px] text-on-surface-variant">Distinct meters</div>
+                <div className="mt-1 text-xl font-bold text-on-surface">{observedMeterCount}</div>
+                <div className="text-[10px] text-on-surface-variant">Distinct meters sending telemetry</div>
               </div>
 
               <div className="rounded-lg border border-outline-variant/30 bg-surface p-3 shadow-2xs">
@@ -631,7 +668,7 @@ export default function GeneratedDashboardPage() {
                   <span className="material-symbols-outlined text-[15px]" aria-hidden="true">battery_alert</span>
                 </div>
                 <div className="mt-1 text-xl font-bold text-amber-700 dark:text-amber-300">{metadata.operationalSummary.lowBatteryCount}</div>
-                <div className="text-[10px] text-amber-700/80 dark:text-amber-300/80">&lt; 3.55 V threshold</div>
+                <div className="text-[10px] text-amber-700/80 dark:text-amber-300/80">{thresholdLabel('LOW_BATTERY_V', 'V', 'Server threshold unavailable')}</div>
               </div>
 
               <div className="rounded-lg border border-outline-variant/30 bg-surface p-3 shadow-2xs">
@@ -640,7 +677,7 @@ export default function GeneratedDashboardPage() {
                   <span className="material-symbols-outlined text-[15px] text-amber-600" aria-hidden="true">account_balance_wallet</span>
                 </div>
                 <div className="mt-1 text-xl font-bold text-on-surface">{metadata.operationalSummary.lowBalanceCount}</div>
-                <div className="text-[10px] text-on-surface-variant">&lt; ₹100.00</div>
+                <div className="text-[10px] text-on-surface-variant">{thresholdLabel('LOW_ACCOUNT_BALANCE_INR', 'Rs', 'Server threshold unavailable')}</div>
               </div>
 
               <div className="rounded-lg border border-outline-variant/30 bg-surface p-3 shadow-2xs">
@@ -649,7 +686,7 @@ export default function GeneratedDashboardPage() {
                   <span className="material-symbols-outlined text-[15px] text-amber-600" aria-hidden="true">credit_card</span>
                 </div>
                 <div className="mt-1 text-xl font-bold text-on-surface">{metadata.operationalSummary.eBalanceCount}</div>
-                <div className="text-[10px] text-on-surface-variant">&lt; ₹250.00 emergency</div>
+                <div className="text-[10px] text-on-surface-variant">{thresholdLabel('E_BALANCE_ACTIVE_INR', 'Rs', 'Server threshold unavailable')}</div>
               </div>
 
               <div className="rounded-lg border border-rose-500/30 bg-rose-500/5 p-3 shadow-2xs">
@@ -663,11 +700,11 @@ export default function GeneratedDashboardPage() {
 
               <div className="rounded-lg border border-outline-variant/30 bg-surface p-3 shadow-2xs">
                 <div className="text-[11px] font-semibold text-on-surface-variant flex items-center justify-between">
-                  <span>Tamper Alerts</span>
+                  <span>Tamper Indicators</span>
                   <span className="material-symbols-outlined text-[15px] text-rose-600" aria-hidden="true">warning</span>
                 </div>
                 <div className="mt-1 text-xl font-bold text-on-surface">{metadata.operationalSummary.tamperAlertMetersCount}</div>
-                <div className="text-[10px] text-on-surface-variant">Affected meters</div>
+                <div className="text-[10px] text-on-surface-variant">Meters with a non-zero counter</div>
               </div>
             </div>
           </CardBody>
@@ -684,6 +721,155 @@ export default function GeneratedDashboardPage() {
         <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-xs font-semibold text-emerald-800 dark:border-emerald-900/40 dark:bg-emerald-950/20 dark:text-emerald-300" role="alert">
           {successMessage}
         </div>
+      )}
+
+      {/* Detected SGM source populations. Each source is reported as its own
+          labelled block because installed, communication, command, and
+          registration figures describe different populations. */}
+      {metadata?.domainProfile?.id === 'sgm' && (metadata.hesSummary || metadata.commandSummary || metadata.registrationSummary) && (
+        <Card className="rounded-xl border border-outline-variant/30 bg-surface-container-lowest shadow-xs">
+          <CardBody className="p-5 space-y-4">
+            <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-center gap-2.5">
+                <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary/10 text-primary" aria-hidden="true">
+                  <span className="material-symbols-outlined text-[20px]">account_tree</span>
+                </span>
+                <div>
+                  <h2 className="text-sm font-bold text-on-surface tracking-tight">Detected Source Populations</h2>
+                  <p className="text-xs text-on-surface-variant">
+                    Each source below is reported on its own population. No record-level join is applied between sources.
+                  </p>
+                </div>
+              </div>
+              <span className="rounded bg-primary/20 text-primary px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider self-start">
+                {metadata.domainMode}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+              {metadata.hesSummary?.fleet && (
+                <div className="rounded-lg border border-outline-variant/30 bg-surface p-3 shadow-2xs space-y-1.5">
+                  <div className="text-[11px] font-bold text-on-surface">HES Fleet Communication</div>
+                  <div className="text-[10px] text-on-surface-variant">
+                    Source sheet: {metadata.hesSummary.fleet.latestRowSource} · latest date {metadata.hesSummary.fleet.latestDate}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 pt-1">
+                    <div>
+                      <div className="text-[10px] text-on-surface-variant">Installed (HES)</div>
+                      <div className="text-lg font-bold text-on-surface">{metadata.hesSummary.installedMeters ?? '—'}</div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-on-surface-variant">Communicating (HES)</div>
+                      <div className="text-lg font-bold text-emerald-600 dark:text-emerald-400">{metadata.hesSummary.fleet.communicatingMeters ?? '—'}</div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-on-surface-variant">Non-communicating (HES)</div>
+                      <div className="text-lg font-bold text-amber-600 dark:text-amber-400">{metadata.hesSummary.fleet.nonCommunicatingMeters ?? '—'}</div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-on-surface-variant">Communication rate</div>
+                      <div className="text-lg font-bold text-on-surface">
+                        {metadata.hesSummary.fleet.communicationPercentage != null ? `${metadata.hesSummary.fleet.communicationPercentage}%` : '—'}
+                      </div>
+                    </div>
+                  </div>
+                  <p className="text-[10px] text-on-surface-variant pt-1">
+                    {metadata.hesSummary.populationNote}
+                  </p>
+                </div>
+              )}
+
+              {metadata.hesSummary?.installation && (
+                <div className="rounded-lg border border-outline-variant/30 bg-surface p-3 shadow-2xs space-y-1.5">
+                  <div className="text-[11px] font-bold text-on-surface">HES Installation Ledger</div>
+                  <div className="text-[10px] text-on-surface-variant">
+                    Source sheet: {metadata.hesSummary.installation.sourceSheet}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 pt-1">
+                    <div>
+                      <div className="text-[10px] text-on-surface-variant">Installed meters (distinct)</div>
+                      <div className="text-lg font-bold text-on-surface">{metadata.hesSummary.installation.installedMeters}</div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-on-surface-variant">Ledger rows</div>
+                      <div className="text-lg font-bold text-on-surface">{metadata.hesSummary.installation.ledgerRows}</div>
+                    </div>
+                  </div>
+                  {metadata.hesSummary.installation.installationDateRange && (
+                    <p className="text-[10px] text-on-surface-variant pt-1">
+                      Installation dates {metadata.hesSummary.installation.installationDateRange.from} to {metadata.hesSummary.installation.installationDateRange.to}
+                    </p>
+                  )}
+                  <p className="text-[10px] text-on-surface-variant">{metadata.hesSummary.installation.populationNote}</p>
+                </div>
+              )}
+
+              {metadata.commandSummary && (
+                <div className="rounded-lg border border-outline-variant/30 bg-surface p-3 shadow-2xs space-y-1.5">
+                  <div className="text-[11px] font-bold text-on-surface">HES Command Log</div>
+                  <div className="text-[10px] text-on-surface-variant">Command records, not meters and not events</div>
+                  <div className="pt-1">
+                    <div className="text-[10px] text-on-surface-variant">Total command rows</div>
+                    <div className="text-lg font-bold text-on-surface">{metadata.commandSummary.totalCommandRows}</div>
+                  </div>
+                  <ul className="space-y-0.5 pt-1">
+                    {metadata.commandSummary.statusCounts.map((entry) => (
+                      <li key={entry.value} className="flex items-center justify-between text-[10px] text-on-surface-variant">
+                        <span>{entry.value}</span>
+                        <span className="font-mono font-semibold text-on-surface">{entry.count}</span>
+                      </li>
+                    ))}
+                  </ul>
+                  {metadata.commandSummary.logDateTimeFormat === 'serialized_runtime_date_text' && (
+                    <p className="text-[10px] text-on-surface-variant pt-1">
+                      Log timestamps are serialized runtime text in this source and are not interpreted as dates.
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {metadata.registrationSummary && (
+                <div className="rounded-lg border border-outline-variant/30 bg-surface p-3 shadow-2xs space-y-1.5">
+                  <div className="text-[11px] font-bold text-on-surface">SGM Registration Ledger</div>
+                  <div className="text-[10px] text-on-surface-variant">Registration records, not linked to telemetry or HES meters</div>
+                  <div className="grid grid-cols-2 gap-2 pt-1">
+                    <div>
+                      <div className="text-[10px] text-on-surface-variant">Registration rows</div>
+                      <div className="text-lg font-bold text-on-surface">{metadata.registrationSummary.registrationRows}</div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-on-surface-variant">Rows with replaced meter</div>
+                      <div className="text-lg font-bold text-on-surface">{metadata.registrationSummary.rowsWithReplacedMeter}</div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-on-surface-variant">Distinct meter numbers</div>
+                      <div className="text-lg font-bold text-on-surface">{metadata.registrationSummary.distinctMeterNumberCount}</div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-on-surface-variant">Replacement rate</div>
+                      <div className="text-lg font-bold text-on-surface">{metadata.registrationSummary.replacementRatePct}%</div>
+                    </div>
+                  </div>
+                  <p className="text-[10px] text-on-surface-variant pt-1">{metadata.registrationSummary.joinReason}</p>
+                </div>
+              )}
+            </div>
+
+            {Array.isArray(metadata.excludedSheets) && metadata.excludedSheets.length > 0 && (
+              <div className="rounded-lg border border-outline-variant/30 bg-surface-container-low p-3">
+                <div className="text-[11px] font-bold text-on-surface mb-1">Sheets excluded as non-tabular</div>
+                <ul className="space-y-0.5">
+                  {metadata.excludedSheets.map((sheet) => (
+                    <li key={`${sheet.sheetName}-${sheet.sheetIndex}`} className="text-[10px] text-on-surface-variant">
+                      <span className="font-mono font-semibold text-on-surface">{sheet.sheetName}</span> — {sheet.exclusionReason.replace(/_/g, ' ')}
+                      {sheet.detail ? `: ${sheet.detail}` : ''}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </CardBody>
+        </Card>
       )}
 
       {/* Loading state */}
@@ -709,7 +895,46 @@ export default function GeneratedDashboardPage() {
         </Card>
       ) : (
         /* Analytical Sections */
-        <div className="space-y-8">
+        <div className="space-y-6">
+          {/* Dashboard Mode Switch: Curated (Default) vs All Generated */}
+          {isCurated && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-outline-variant/30 bg-surface-container-low/60 p-2.5">
+              <div className="flex items-center gap-2">
+                <div className="inline-flex rounded-lg border border-outline-variant/30 bg-surface p-0.5 text-xs font-semibold shadow-2xs">
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('curated')}
+                    className={`flex items-center gap-1.5 rounded-md px-3 py-1 transition-all ${
+                      viewMode === 'curated'
+                        ? 'bg-primary text-white shadow-xs'
+                        : 'text-on-surface-variant hover:text-on-surface'
+                    }`}
+                  >
+                    <span className="material-symbols-outlined text-[15px]" aria-hidden="true">auto_awesome</span>
+                    <span>Curated View ({curatedVisuals.length})</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('all')}
+                    className={`flex items-center gap-1.5 rounded-md px-3 py-1 transition-all ${
+                      viewMode === 'all'
+                        ? 'bg-primary text-white shadow-xs'
+                        : 'text-on-surface-variant hover:text-on-surface'
+                    }`}
+                  >
+                    <span className="material-symbols-outlined text-[15px]" aria-hidden="true">dashboard_customize</span>
+                    <span>All Visuals ({visuals.length})</span>
+                  </button>
+                </div>
+                <span className="text-[11px] text-on-surface-variant hidden sm:inline">
+                  {viewMode === 'curated'
+                    ? `Showing ${curatedVisuals.length} curated high-impact visuals. Switch to 'All Visuals' to view every generated chart.`
+                    : `Showing full catalog of ${visuals.length} generated visuals.`}
+                </span>
+              </div>
+            </div>
+          )}
+
           {/* Section Navigation Pills */}
           <div className="sticky top-16 z-30 flex items-center gap-1.5 overflow-x-auto rounded-lg border border-outline-variant/30 bg-surface/95 px-3 py-2 backdrop-blur-md shadow-xs">
             <button
@@ -721,12 +946,12 @@ export default function GeneratedDashboardPage() {
                   : 'text-on-surface-variant hover:bg-surface-container hover:text-on-surface'
               }`}
             >
-              All Sections ({visuals.length})
+              All Sections ({displayedVisuals.length})
             </button>
             {activeSections.map((secKey) => {
               const cfg = sectionConfig[secKey];
               const count = secKey === 'exceptions'
-                ? filteredExceptions.length
+                ? drilldownTotalCount
                 : (groupedVisuals[secKey]?.length || 0);
               const isSelected = activeSection === secKey;
               return (
@@ -779,7 +1004,7 @@ export default function GeneratedDashboardPage() {
                   </div>
                   <span className="rounded bg-surface-container px-2 py-0.5 font-mono text-[11px] text-on-surface-variant">
                     {secKey === 'exceptions'
-                      ? `${filteredExceptions.length} affected meter${filteredExceptions.length === 1 ? '' : 's'}`
+                      ? `${drilldownTotalCount} affected meter${drilldownTotalCount === 1 ? '' : 's'}`
                       : `${secVisuals.length} visual${secVisuals.length === 1 ? '' : 's'}`}
                   </span>
                 </div>
@@ -810,7 +1035,7 @@ export default function GeneratedDashboardPage() {
                               : 'bg-surface text-on-surface-variant hover:bg-surface-container hover:text-on-surface border border-outline-variant/20'
                           }`}
                         >
-                          All Exceptions ({metadata.operationalSummary?.exceptions?.length || 0})
+                          All Exceptions ({metadata.operationalSummary?.exceptionCount ?? metadata.operationalSummary?.exceptions?.length ?? 0})
                         </button>
                         <button
                           type="button"
@@ -901,7 +1126,7 @@ export default function GeneratedDashboardPage() {
                             <th className="py-2.5 px-3">Latest Rx</th>
                             <th className="py-2.5 px-3">SOV Status</th>
                             <th className="py-2.5 px-3">Battery</th>
-                            <th className="py-2.5 px-3">RSSI</th>
+                            <th className="py-2.5 px-3">RSSI (raw)</th>
                             <th className="py-2.5 px-3">Temp</th>
                             <th className="py-2.5 px-3">Account Balance</th>
                             <th className="py-2.5 px-3">E-Balance</th>
@@ -923,19 +1148,19 @@ export default function GeneratedDashboardPage() {
                                   {row.sovStatus || 'Unknown'}
                                 </span>
                               </td>
-                              <td className={`py-2 px-3 font-mono ${row.batteryVoltage < 3.55 ? 'text-amber-600 dark:text-amber-400 font-semibold' : ''}`}>
+                              <td className={`py-2 px-3 font-mono ${isBelowThreshold(row.batteryVoltage, 'LOW_BATTERY_V') ? 'text-amber-600 dark:text-amber-400 font-semibold' : ''}`}>
                                 {row.batteryVoltage != null ? `${row.batteryVoltage.toFixed(2)} V` : '—'}
                               </td>
-                              <td className={`py-2 px-3 font-mono ${row.rssi <= -90 ? 'text-amber-600 dark:text-amber-400' : ''}`}>
-                                {row.rssi != null ? `${row.rssi} dBm` : '—'}
+                              <td className={`py-2 px-3 font-mono ${isUnmeasuredSignal(row.rssi) ? 'text-amber-600 dark:text-amber-400' : ''}`}>
+                                {formatRawRssi(row.rssi)}
                               </td>
-                              <td className={`py-2 px-3 font-mono ${row.temperature > 40 ? 'text-rose-600 dark:text-rose-400 font-semibold' : ''}`}>
+                              <td className={`py-2 px-3 font-mono ${isAboveThreshold(row.temperature, 'HIGH_TEMP_C') ? 'text-rose-600 dark:text-rose-400 font-semibold' : ''}`}>
                                 {row.temperature != null ? `${row.temperature}°C` : '—'}
                               </td>
-                              <td className={`py-2 px-3 font-mono ${row.accountBalance < 100 ? 'text-amber-600 font-semibold' : ''}`}>
+                              <td className={`py-2 px-3 font-mono ${isBelowThreshold(row.accountBalance, 'LOW_ACCOUNT_BALANCE_INR') ? 'text-amber-600 font-semibold' : ''}`}>
                                 {row.accountBalance != null ? `₹${row.accountBalance.toFixed(2)}` : '—'}
                               </td>
-                              <td className={`py-2 px-3 font-mono ${row.eBalance < 250 ? 'text-amber-600 font-semibold' : ''}`}>
+                              <td className={`py-2 px-3 font-mono ${isBelowThreshold(row.eBalance, 'E_BALANCE_ACTIVE_INR') ? 'text-amber-600 font-semibold' : ''}`}>
                                 {row.eBalance != null ? `₹${row.eBalance.toFixed(2)}` : '—'}
                               </td>
                               <td className="py-2 px-3">
@@ -954,7 +1179,7 @@ export default function GeneratedDashboardPage() {
                               </td>
                             </tr>
                           ))}
-                          {filteredExceptions.length === 0 && (
+                          {filteredExceptions.length === 0 && !drilldownLoading && (
                             <tr>
                               <td colSpan={10} className="py-6 text-center text-xs text-on-surface-variant">
                                 No meters match the selected filter.
@@ -963,6 +1188,42 @@ export default function GeneratedDashboardPage() {
                           )}
                         </tbody>
                       </table>
+                    </div>
+
+                    {drilldownError && (
+                      <p className="text-xs font-semibold text-rose-600 dark:text-rose-400" role="alert">
+                        {drilldownError}
+                      </p>
+                    )}
+
+                    <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between text-[11px] text-on-surface-variant">
+                      <span>
+                        {drilldownLoading
+                          ? 'Loading meter investigation data…'
+                          : `Showing ${filteredExceptions.length} of ${drilldownTotalCount} affected meter${drilldownTotalCount === 1 ? '' : 's'} (page ${drilldownPagination?.page ?? 1} of ${drilldownPagination?.totalPages ?? 1})`}
+                      </span>
+                      {drilldownPagination && drilldownPagination.totalPages > 1 && (
+                        <div className="flex items-center gap-1.5">
+                          <Button
+                            variant="ghost"
+                            size="xs"
+                            disabled={drilldownLoading || drilldownPagination.page <= 1}
+                            onClick={() => setDrilldownPage((page) => Math.max(1, page - 1))}
+                            className="text-[11px] py-0.5 px-2"
+                          >
+                            Previous
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="xs"
+                            disabled={drilldownLoading || !drilldownPagination.hasMore}
+                            onClick={() => setDrilldownPage((page) => page + 1)}
+                            className="text-[11px] py-0.5 px-2"
+                          >
+                            Next
+                          </Button>
+                        </div>
+                      )}
                     </div>
                   </div>
                 ) : isOverview ? (
@@ -986,8 +1247,9 @@ export default function GeneratedDashboardPage() {
                   <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
                     {secVisuals.map((visual) => {
                       const isTimeSeries = visual.type === 'line' || visual.type === 'area';
+                      const isPrimary = visual.id === primaryVisualId;
                       return (
-                        <div key={visual.id} className={isTimeSeries ? 'lg:col-span-2' : ''}>
+                        <div key={visual.id} className={isTimeSeries || isPrimary ? 'lg:col-span-2' : ''}>
                           <VisualizationCard
                             visual={visual}
                             result={results[visual.id]}
@@ -1072,21 +1334,21 @@ export default function GeneratedDashboardPage() {
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
               <div className="rounded border border-outline-variant/30 bg-surface-container-low p-2.5">
                 <span className="text-[10px] text-on-surface-variant">Battery Voltage</span>
-                <div className={`text-sm font-mono font-bold ${selectedMeter.batteryVoltage < 3.55 ? 'text-amber-600' : 'text-on-surface'}`}>
+                <div className={`text-sm font-mono font-bold ${isBelowThreshold(selectedMeter.batteryVoltage, 'LOW_BATTERY_V') ? 'text-amber-600' : 'text-on-surface'}`}>
                   {selectedMeter.batteryVoltage != null ? `${selectedMeter.batteryVoltage.toFixed(2)} V` : '—'}
                 </div>
               </div>
 
               <div className="rounded border border-outline-variant/30 bg-surface-container-low p-2.5">
-                <span className="text-[10px] text-on-surface-variant">Signal (RSSI)</span>
-                <div className={`text-sm font-mono font-bold ${selectedMeter.rssi <= -90 ? 'text-amber-600' : 'text-on-surface'}`}>
-                  {selectedMeter.rssi != null ? `${selectedMeter.rssi} dBm` : '—'}
+                <span className="text-[10px] text-on-surface-variant">Signal (RSSI raw)</span>
+                <div className={`text-sm font-mono font-bold ${isUnmeasuredSignal(selectedMeter.rssi) ? 'text-amber-600' : 'text-on-surface'}`}>
+                  {formatRawRssi(selectedMeter.rssi)}
                 </div>
               </div>
 
               <div className="rounded border border-outline-variant/30 bg-surface-container-low p-2.5">
                 <span className="text-[10px] text-on-surface-variant">Internal Temp</span>
-                <div className={`text-sm font-mono font-bold ${selectedMeter.temperature > 40 ? 'text-rose-600' : 'text-on-surface'}`}>
+                <div className={`text-sm font-mono font-bold ${isAboveThreshold(selectedMeter.temperature, 'HIGH_TEMP_C') ? 'text-rose-600' : 'text-on-surface'}`}>
                   {selectedMeter.temperature != null ? `${selectedMeter.temperature}°C` : '—'}
                 </div>
               </div>
@@ -1100,14 +1362,14 @@ export default function GeneratedDashboardPage() {
 
               <div className="rounded border border-outline-variant/30 bg-surface-container-low p-2.5">
                 <span className="text-[10px] text-on-surface-variant">Account Balance</span>
-                <div className={`text-sm font-mono font-bold ${selectedMeter.accountBalance < 100 ? 'text-amber-600' : 'text-on-surface'}`}>
+                <div className={`text-sm font-mono font-bold ${isBelowThreshold(selectedMeter.accountBalance, 'LOW_ACCOUNT_BALANCE_INR') ? 'text-amber-600' : 'text-on-surface'}`}>
                   {selectedMeter.accountBalance != null ? `₹${selectedMeter.accountBalance.toFixed(2)}` : '—'}
                 </div>
               </div>
 
               <div className="rounded border border-outline-variant/30 bg-surface-container-low p-2.5">
                 <span className="text-[10px] text-on-surface-variant">E-Balance</span>
-                <div className={`text-sm font-mono font-bold ${selectedMeter.eBalance < 250 ? 'text-amber-600' : 'text-on-surface'}`}>
+                <div className={`text-sm font-mono font-bold ${isBelowThreshold(selectedMeter.eBalance, 'E_BALANCE_ACTIVE_INR') ? 'text-amber-600' : 'text-on-surface'}`}>
                   {selectedMeter.eBalance != null ? `₹${selectedMeter.eBalance.toFixed(2)}` : '—'}
                 </div>
               </div>

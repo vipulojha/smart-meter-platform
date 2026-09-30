@@ -253,6 +253,9 @@ describe('Export Overhaul — Real Visual Reports', () => {
   });
 
   describe('CSV Export', () => {
+    // Excel reads BOM-less UTF-8 CSVs as the system ANSI code page, which
+    // mangles the en dashes and currency symbols these reports contain.
+    const stripBom = (text) => text.replace(/^\uFEFF/, '');
 
     test('returns clean analytical schema without internal metadata or JSON blobs', async () => {
       const res = await request(app)
@@ -262,7 +265,7 @@ describe('Export Overhaul — Real Visual Reports', () => {
       expect(res.status).toBe(200);
       expect(res.headers['content-type']).toContain('text/csv');
 
-      const lines = res.text.trim().split('\n');
+      const lines = stripBom(res.text).trim().split('\n');
       expect(lines[0].trim()).toBe('Section,Visualization,Visualization Type,Dimension,Metric,Aggregation,Category,Value,Description');
       expect(lines.length).toBeGreaterThan(1);
 
@@ -282,13 +285,28 @@ describe('Export Overhaul — Real Visual Reports', () => {
       expect(res.status).toBe(200);
       expect(res.headers['content-type']).toContain('text/csv');
 
-      const lines = res.text.trim().split('\n');
+      const lines = stripBom(res.text).trim().split('\n');
       expect(lines[0].trim()).toBe('Metric,Value,Unit,Description');
       expect(lines.length).toBeGreaterThan(2);
 
       expect(res.text).toContain('Total Records');
       expect(res.text).toContain('Total Columns');
       expect(res.text).not.toContain('{"x":');
+    });
+
+    test('prefixes a UTF-8 BOM so spreadsheet apps do not mojibake non-ASCII characters', async () => {
+      const csv = await request(app)
+        .get(`${baseUri()}/csv`)
+        .set('Authorization', `Bearer ${tokenA}`);
+      const summary = await request(app)
+        .get(`${baseUri()}/summary/csv`)
+        .set('Authorization', `Bearer ${tokenA}`);
+
+      expect(csv.text.charCodeAt(0)).toBe(0xFEFF);
+      expect(summary.text.charCodeAt(0)).toBe(0xFEFF);
+      // The BOM is the only leading addition; the header is otherwise unchanged.
+      expect(stripBom(csv.text).startsWith('Section,Visualization')).toBe(true);
+      expect(stripBom(summary.text).startsWith('Metric,Value')).toBe(true);
     });
   });
 
