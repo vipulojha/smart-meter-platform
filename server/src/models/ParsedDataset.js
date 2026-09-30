@@ -315,6 +315,16 @@ const parsedDatasetSchema = new mongoose.Schema(
       type: [String],
       default: [],
     },
+    excludedSheets: {
+      type: [{
+        _id: false,
+        sheetName: { type: String, required: true },
+        sheetIndex: { type: Number, required: true },
+        exclusionReason: { type: String, required: true },
+        detail: { type: String, default: null },
+      }],
+      default: [],
+    },
     validation: {
       isValid: {
         type: Boolean,

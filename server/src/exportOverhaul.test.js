@@ -10,7 +10,7 @@ import { disconnectDatabase, startInMemoryDatabase } from './config/db.js';
 import Dataset from './models/Dataset.js';
 import User from './models/User.js';
 import { hashPassword } from './services/auth/authService.js';
-import { createMultiSheetAnalyticsBuffer } from './test/fixtureFactory.js';
+import { createMultiSheetAnalyticsBuffer, createSgmTelemetryBuffer } from './test/fixtureFactory.js';
 
 const env = {
   clientUrl: 'http://localhost:5173',
@@ -253,6 +253,7 @@ describe('Export Overhaul — Real Visual Reports', () => {
   });
 
   describe('CSV Export', () => {
+
     test('returns clean analytical schema without internal metadata or JSON blobs', async () => {
       const res = await request(app)
         .get(`${baseUri()}/csv`)
@@ -288,6 +289,99 @@ describe('Export Overhaul — Real Visual Reports', () => {
       expect(res.text).toContain('Total Records');
       expect(res.text).toContain('Total Columns');
       expect(res.text).not.toContain('{"x":');
+    });
+  });
+
+  describe('Smart Meter Operational Semantics In Exports', () => {
+    let sgmDatasetId;
+
+    beforeAll(async () => {
+      const upload = await request(app)
+        .post('/api/upload')
+        .set('Authorization', `Bearer ${tokenA}`)
+        .attach('file', await createSgmTelemetryBuffer(), {
+          filename: 'sgm-telemetry-test.xlsx',
+          contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        });
+
+      sgmDatasetId = upload.body.data.id;
+      if (upload.body.data?.storagePath) uploadedFiles.add(upload.body.data.storagePath);
+    });
+
+    test('SGM metadata publishes server-owned thresholds, sections, and observed-meters summary', async () => {
+      const res = await request(app)
+        .get(`/api/analytics/${sgmDatasetId}/metadata`)
+        .set('Authorization', `Bearer ${tokenA}`);
+
+      expect(res.status).toBe(200);
+      const data = res.body.data;
+      expect(data.domainMode).toBe('sgm_telemetry');
+      expect(data.operationalThresholds.UNMEASURED_SIGNAL_RSSI_RAW).toBe(0);
+      expect(data.operationalThresholds.LOW_SIGNAL_RSSI_DBM).toBeUndefined();
+      expect(data.domainMetrics.length).toBeGreaterThan(0);
+      expect(Object.values(data.sections)).toContain('Data Quality & Records');
+
+      const summary = data.operationalSummary;
+      expect(summary).toBeTruthy();
+      expect(summary.observedMeters).toBe(3);
+      expect(summary.installedMeters).toBeUndefined();
+      // Two telemetry rows carry a non-zero tamper counter.
+      expect(summary.tamperIndicatorRowCount).toBe(2);
+      expect(summary.totalTamperEvents).toBeUndefined();
+      expect(summary.tamperAlertMetersCount).toBe(2);
+      expect(summary.unmeasuredSignalCount).toBe(2);
+      expect(summary.sovUnknownCount).toBe(0);
+      // Gas must be read through the resolved source key, not a hardcoded one.
+      expect(summary.totalGasConsumptionM3).toBe(0.015);
+    });
+
+    test('every recommended visual is executable against the dataset', async () => {
+      const meta = await request(app)
+        .get(`/api/analytics/${sgmDatasetId}/metadata`)
+        .set('Authorization', `Bearer ${tokenA}`);
+      const sheetName = meta.body.data.defaultSheet;
+
+      const recs = await request(app)
+        .get(`/api/analytics/${sgmDatasetId}/recommendations?sheet=${sheetName}`)
+        .set('Authorization', `Bearer ${tokenA}`);
+      expect(recs.status).toBe(200);
+
+      const visuals = Array.isArray(recs.body.data) ? recs.body.data : (recs.body.data.visuals || []);
+      expect(visuals.length).toBeGreaterThan(0);
+
+      for (const visual of visuals) {
+        const query = await request(app)
+          .post(`/api/analytics/${sgmDatasetId}/query`)
+          .set('Authorization', `Bearer ${tokenA}`)
+          .send({ ...visual, sheet: sheetName });
+        expect(query.status, `${visual.title}: ${JSON.stringify(query.body)}`).toBe(200);
+      }
+    });
+
+    test('summary CSV reports observed meters and never claims an installed fleet', async () => {
+      const res = await request(app)
+        .get(`/api/reports/${sgmDatasetId}/analytics/summary/csv`)
+        .set('Authorization', `Bearer ${tokenA}`);
+
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      expect(res.text).toContain('Observed Meters');
+      expect(res.text).not.toContain('Installed Fleet');
+      expect(res.text).not.toMatch(/\d+\s*dBm/i);
+    });
+
+    test('XLSX summary sheet carries observed-meters wording and raw RSSI headers', async () => {
+      const res = await request(app)
+        .get(`/api/reports/${sgmDatasetId}/analytics/xlsx`)
+        .set('Authorization', `Bearer ${tokenA}`)
+        .buffer(true)
+        .parse(binaryParser);
+
+      expect(res.status, res.body?.toString?.('utf8')).toBe(200);
+      const sheets = await readXlsxFile(res.body);
+      const dump = JSON.stringify(sheets);
+      expect(dump).toContain('Observed Meters');
+      expect(dump).not.toContain('Installed Fleet');
+      expect(dump).not.toMatch(/RSSI \(dBm\)/);
     });
   });
 

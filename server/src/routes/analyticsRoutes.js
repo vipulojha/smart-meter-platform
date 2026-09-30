@@ -11,6 +11,7 @@ export function createAnalyticsRoutes(authConfig) {
 
   router.get('/:uploadId/metadata', authenticate, rateLimit, controller.metadata);
   router.get('/:uploadId/recommendations', authenticate, rateLimit, controller.recommendations);
+  router.get('/:uploadId/meter-drilldown', authenticate, rateLimit, controller.meterDrilldown);
   router.post('/:uploadId/query', authenticate, rateLimit, controller.query);
   router.get('/:uploadId/workspace', authenticate, rateLimit, controller.workspace);
   router.put('/:uploadId/workspace', authenticate, rateLimit, controller.saveWorkspace);

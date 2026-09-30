@@ -38,24 +38,35 @@ export function createSummaryCsv(reportData) {
   }
 
   if (op) {
-    rows.push(['Installed Fleet', op.installedMeters, 'meters', 'Total distinct physical meters installed in fleet']);
-    rows.push(['Active Reporting Fleet', op.activeReportingMeters, 'meters', `Meters reporting telemetry on latest date (${op.reportingDate})`]);
-    rows.push(['Active Reporting Rate', `${op.activeReportingPercentage}%`, '%', 'Proportion of fleet reporting on latest telemetry date']);
-    rows.push(['Low Battery (< 3.55V)', op.lowBatteryCount, 'meters', 'Meters with latest battery voltage below 3.55 V threshold']);
-    rows.push(['Low Account Balance (< ₹100)', op.lowBalanceCount, 'meters', 'Meters with latest account balance below ₹100']);
-    rows.push(['Active E-Balance (< ₹250)', op.eBalanceCount, 'meters', 'Meters running on E-Balance (< ₹250)']);
-    rows.push(['SOV Stuck Meters', op.sovStuckCount, 'meters', 'Meters with latest valve status = SOV Stuck']);
-    rows.push(['Tamper Alert Meters', op.tamperAlertMetersCount, 'meters', 'Distinct meters with security or tamper flags']);
+    const t = op.thresholds || {};
+    rows.push(['Observed Meters', op.observedMeters, 'meters', 'Distinct meters that sent at least one telemetry record in the observed period. Not the installed fleet.']);
+    rows.push(['Active Reporting Observed Meters', op.activeReportingMeters, 'meters', `Observed meters reporting telemetry on latest available date (${op.reportingDate})`]);
+    rows.push(['Observed Reporting Rate', `${op.activeReportingPercentage}%`, '%', 'Share of the observed population reporting on the latest available telemetry date']);
+    if (t.LOW_BATTERY_V != null) {
+      rows.push([`Low Battery (< ${t.LOW_BATTERY_V}V)`, op.lowBatteryCount, 'meters', `Meters whose latest battery voltage is below ${t.LOW_BATTERY_V} V`]);
+    }
+    if (t.LOW_ACCOUNT_BALANCE_INR != null) {
+      rows.push([`Low Account Balance (< Rs ${t.LOW_ACCOUNT_BALANCE_INR})`, op.lowBalanceCount, 'meters', `Meters whose latest account balance is below Rs ${t.LOW_ACCOUNT_BALANCE_INR}`]);
+    }
+    if (t.E_BALANCE_ACTIVE_INR != null) {
+      rows.push([`Active E-Balance (< Rs ${t.E_BALANCE_ACTIVE_INR})`, op.eBalanceCount, 'meters', `Meters whose latest E-Balance is below Rs ${t.E_BALANCE_ACTIVE_INR}`]);
+    }
+    rows.push(['SOV Stuck Meters', op.sovStuckCount, 'meters', 'Meters whose latest valve status is SOV Stuck']);
+    rows.push(['SOV Status Unrecognized', op.sovUnknownCount ?? 0, 'meters', 'Meters whose latest SOV status is outside the verified set of states']);
+    rows.push(['Unmeasured Signal Meters', op.unmeasuredSignalCount, 'meters', 'Meters whose latest RSSI raw reading is the zero placeholder, meaning no measurement was recorded']);
+    rows.push(['Tamper-Affected Meters', op.tamperAlertMetersCount, 'meters', 'Distinct meters with at least one non-zero tamper indicator']);
+    rows.push(['Tamper Indicator Rows', op.tamperIndicatorRowCount, 'rows', 'Telemetry records carrying a non-zero tamper indicator. Tamper columns are cumulative counters, so this is not a verified event count.']);
   }
 
   const kpis = (report.visuals || []).filter(({ definition }) => definition.type === 'kpi');
   kpis.forEach(({ definition, result }) => {
     const val = result.data?.[0]?.value ?? '—';
     const field = definition.yField || definition.xField || '';
+    // The RSSI column is an unsigned raw reading with no verified dBm unit.
     const unit = field.includes('m3') ? 'm3'
       : field.includes('volt') ? 'V'
-      : field.includes('rssi') ? 'dBm'
-      : field.includes('temp') ? '°C'
+      : field.includes('rssi') ? 'raw'
+      : field.includes('temp') ? 'degC'
       : definition.aggregation === 'count' ? 'count'
       : definition.aggregation || 'metric';
     rows.push([definition.title, val, unit, definition.description || `Key Performance Indicator for ${field || 'records'}`]);
@@ -125,12 +136,14 @@ export function resolveVisualSection(visual) {
   const raw = visual.section;
   if (raw && typeof raw === 'string') {
     const s = raw.trim().toLowerCase();
-    if (s === 'overview' || s === 'kpis' || s === 'kpi') return 'overview';
-    if (s === 'consumption' || s === 'metrics & trends' || s === 'metrics' || s === 'trends' || s === 'usage') return 'consumption';
-    if (s === 'health' || s === 'telemetry' || s === 'meter health & telemetry' || s === 'health & telemetry') return 'health';
-    if (s === 'events' || s === 'status' || s === 'events & status' || s === 'events, status & alarms') return 'events';
-    if (s === 'operations' || s === 'financial' || s === 'operations & financial' || s === 'operational breakdown') return 'operations';
-    if (s === 'data quality' || s === 'data_quality' || s === 'quality' || s === 'records') return 'data_quality';
+    // The first entry of each group is the canonical section label published by
+    // the domain metric layer. The rest are historical aliases.
+    if (s === 'overview & key metrics' || s === 'overview' || s === 'kpis' || s === 'kpi') return 'overview';
+    if (s === 'consumption & usage analysis' || s === 'consumption' || s === 'metrics & trends' || s === 'metrics' || s === 'trends' || s === 'usage') return 'consumption';
+    if (s === 'health & telemetry' || s === 'health' || s === 'telemetry' || s === 'meter health & telemetry') return 'health';
+    if (s === 'events & status' || s === 'events' || s === 'status' || s === 'events, status & alarms') return 'events';
+    if (s === 'operations & financial' || s === 'operations' || s === 'financial' || s === 'operational breakdown') return 'operations';
+    if (s === 'data quality & records' || s === 'data quality' || s === 'data_quality' || s === 'quality' || s === 'records') return 'data_quality';
   }
 
   const text = `${visual.title || ''} ${visual.xField || ''} ${visual.yField || ''}`.toLowerCase();
@@ -469,16 +482,26 @@ function buildAnalyticsWorkbook(workbook, report, _metadataRows) {
 
   const op = report.operationalSummary;
   if (op) {
-    dashboardRows.push(['Smart Meter Operational Fleet Summary']);
+    const t = op.thresholds || {};
+    dashboardRows.push(['Smart Meter Operational Observed Fleet Summary']);
     dashboardRows.push(['Metric', 'Value', 'Unit', 'Detail']);
-    dashboardRows.push(['Installed Fleet', op.installedMeters, 'meters', 'Total distinct physical meters installed in fleet']);
-    dashboardRows.push(['Active Reporting Fleet', op.activeReportingMeters, 'meters', `Meters reporting telemetry on latest date (${op.reportingDate})`]);
-    dashboardRows.push(['Active Reporting Rate', `${op.activeReportingPercentage}%`, '%', 'Proportion of fleet reporting on latest telemetry date']);
-    dashboardRows.push(['Low Battery (< 3.55V)', op.lowBatteryCount, 'meters', 'Meters with latest battery voltage below 3.55 V']);
-    dashboardRows.push(['Low Account Balance (< ₹100)', op.lowBalanceCount, 'meters', 'Meters with latest account balance below ₹100']);
-    dashboardRows.push(['Active E-Balance (< ₹250)', op.eBalanceCount, 'meters', 'Meters running on emergency credit (< ₹250)']);
-    dashboardRows.push(['SOV Stuck Meters', op.sovStuckCount, 'meters', 'Meters with valve status = SOV Stuck']);
-    dashboardRows.push(['Tamper Alert Meters', op.tamperAlertMetersCount, 'meters', 'Distinct meters with security or tamper flags']);
+    dashboardRows.push(['Observed Meters', op.observedMeters, 'meters', 'Distinct meters sending telemetry in the observed period. Not the installed fleet.']);
+    dashboardRows.push(['Active Reporting Observed Meters', op.activeReportingMeters, 'meters', `Observed meters reporting on latest available date (${op.reportingDate})`]);
+    dashboardRows.push(['Observed Reporting Rate', `${op.activeReportingPercentage}%`, '%', 'Share of the observed population reporting on the latest available date']);
+    if (t.LOW_BATTERY_V != null) {
+      dashboardRows.push([`Low Battery (< ${t.LOW_BATTERY_V}V)`, op.lowBatteryCount, 'meters', `Latest battery voltage below ${t.LOW_BATTERY_V} V`]);
+    }
+    if (t.LOW_ACCOUNT_BALANCE_INR != null) {
+      dashboardRows.push([`Low Account Balance (< Rs ${t.LOW_ACCOUNT_BALANCE_INR})`, op.lowBalanceCount, 'meters', `Latest account balance below Rs ${t.LOW_ACCOUNT_BALANCE_INR}`]);
+    }
+    if (t.E_BALANCE_ACTIVE_INR != null) {
+      dashboardRows.push([`Active E-Balance (< Rs ${t.E_BALANCE_ACTIVE_INR})`, op.eBalanceCount, 'meters', `Latest E-Balance below Rs ${t.E_BALANCE_ACTIVE_INR}`]);
+    }
+    dashboardRows.push(['SOV Stuck Meters', op.sovStuckCount, 'meters', 'Latest valve status is SOV Stuck']);
+    dashboardRows.push(['SOV Status Unrecognized', op.sovUnknownCount ?? 0, 'meters', 'Latest SOV status outside the verified set of states']);
+    dashboardRows.push(['Unmeasured Signal Meters', op.unmeasuredSignalCount, 'meters', 'Latest RSSI raw reading is the zero placeholder (no measurement recorded)']);
+    dashboardRows.push(['Tamper-Affected Meters', op.tamperAlertMetersCount, 'meters', 'Distinct meters with at least one non-zero tamper indicator']);
+    dashboardRows.push(['Tamper Indicator Rows', op.tamperIndicatorRowCount, 'rows', 'Records carrying a non-zero tamper indicator. Counter semantics unresolved; not a verified event count.']);
     dashboardRows.push([]);
   }
 
@@ -593,9 +616,10 @@ function buildAnalyticsWorkbook(workbook, report, _metadataRows) {
     const exRows = [
       ['Smart Meter Operational Exceptions & Attention Required'],
       ['Reporting Date', op.reportingDate],
-      ['Total Affected Meters', op.exceptions.length],
+      ['Observed Meters', op.observedMeters],
+      ['Meters Requiring Review', op.exceptionCount ?? op.exceptions.length],
       [],
-      ['Meter ID', 'Latest Date/Time', 'SOV Status', 'Battery Voltage (V)', 'RSSI (dBm)', 'Temp (°C)', 'Account Balance (₹)', 'E-Balance (₹)', 'Gas (m³)', 'Flagged Issues'],
+      ['Meter ID', 'Latest Date/Time', 'SOV Status', 'Battery Voltage (V)', 'RSSI (raw)', 'Temp (degC)', 'Account Balance (Rs)', 'E-Balance (Rs)', 'Gas (m3)', 'Flagged Issues'],
     ];
     op.exceptions.forEach((row) => {
       exRows.push([

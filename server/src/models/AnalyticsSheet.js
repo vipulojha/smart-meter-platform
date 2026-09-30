@@ -30,6 +30,7 @@ const analyticsSheetSchema = new mongoose.Schema(
     uploadId: { type: mongoose.Schema.Types.ObjectId, ref: 'Dataset', required: true },
     sheetName: { type: String, required: true },
     sheetIndex: { type: Number, required: true },
+    headerRowIndex: { type: Number, default: 0 },
     rowCount: { type: Number, required: true },
     columnCount: { type: Number, required: true },
     fields: { type: [fieldSchema], default: [] },

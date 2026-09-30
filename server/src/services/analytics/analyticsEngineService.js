@@ -5,8 +5,18 @@ import ParsedDataset from '../../models/ParsedDataset.js';
 import { assertCanAccessDataset } from '../datasets/datasetAccessService.js';
 import { ensureParsedDataset } from '../datasets/datasetPreviewService.js';
 import { parseAllSpreadsheetSheets } from '../parsing/spreadsheetParser.js';
+import { getDomainProfile, resolveDomainContext, resolveSheetDomainMode } from '../domains/domainRegistry.js';
+import { SGM_SOURCE_ROLES } from '../domains/profiles/sgm/sgmDomainProfile.js';
+import {
+  CANONICAL_SECTIONS,
+  DOMAIN_METRIC_DEFINITIONS,
+  OPERATIONAL_THRESHOLDS,
+  detectDatasetDomain,
+  computeSgmOperationalSummary,
+  buildSgmTelemetryRecommendations,
+} from './domainMetrics.js';
 
-const ANALYTICS_VERSION = '1.1.1';
+const ANALYTICS_VERSION = '2.0.0';
 const CHUNK_SIZE = 500;
 const CHUNK_INSERT_BATCH_SIZE = 100;
 const MAX_RESULT_ROWS = 100;
@@ -22,26 +32,51 @@ const AGGREGATIONS = new Set(['sum', 'average', 'median', 'minimum', 'maximum', 
 
 export async function getAnalyticsMetadata(uploadId, access) {
   const { upload, parsedDataset } = await ensureParsedDataset(uploadId, access);
-  const sheets = await ensureAnalyticsData(upload);
-  const primarySheet = sheets[0] || null;
+  const { sheets, excludedSheets } = await ensureAnalyticsData(upload);
 
-  const domainMode = detectDomainMode(primarySheet?.fields || []);
-  let operationalSummary = null;
-  if (domainMode === 'sgm_telemetry' && primarySheet) {
+  const context = resolveDomainContext({ sheets });
+  const profile = getDomainProfile(context.profileId);
+  const isSgm = context.profileId === 'sgm';
+  const primarySheet = context.primarySheetDocument || sheets[0] || null;
+  const telemetrySheet = context.sources[SGM_SOURCE_ROLES.TELEMETRY]?.primarySheetDocument || null;
+
+  let operationalContext = { operationalSummary: null, hes: null, commandSummary: null, registrationSummary: null };
+  if (isSgm) {
     try {
-      operationalSummary = await computeSgmOperationalSummary(upload._id, primarySheet);
+      operationalContext = await profile.buildOperationalContext({
+        uploadId: upload._id,
+        sources: context.sources,
+        telemetrySheet,
+      });
     } catch {
-      // Graceful fallback if operational summary computation fails
+      // Graceful fallback: the dashboard still renders with sheet-level analytics.
     }
   }
+
+  const { operationalSummary, hes, commandSummary, registrationSummary } = operationalContext;
 
   return {
     uploadId: upload._id.toString(),
     originalName: upload.originalName,
     defaultSheet: primarySheet?.sheetName || null,
     sheets: sheets.map(serializeSheet),
-    domainMode,
+    excludedSheets,
+    domainMode: context.domainMode,
+    domainProfile: { id: context.profileId, label: context.profileLabel, terminology: context.terminology },
+    domainSources: serializeDomainSources(context.sources),
+    sheetRoles: context.sheetRoles,
+    // The section vocabulary is generic dashboard structure, so it always ships.
+    sections: CANONICAL_SECTIONS,
+    // Smart-meter operational rules are domain-specific. They are published only
+    // for the SGM profile so generic datasets never inherit SGM rules.
+    ...(isSgm ? {
+      domainMetrics: DOMAIN_METRIC_DEFINITIONS,
+      operationalThresholds: OPERATIONAL_THRESHOLDS,
+    } : {}),
     operationalSummary,
+    hesSummary: isSgm ? hes : null,
+    commandSummary: isSgm ? commandSummary : null,
+    registrationSummary: isSgm ? registrationSummary : null,
     profile: {
       qualityScore: parsedDataset.profile?.dataset?.overallQualityScore ?? null,
       completeness: parsedDataset.profile?.dataset?.completenessPercentage ?? null,
@@ -52,6 +87,22 @@ export async function getAnalyticsMetadata(uploadId, access) {
     },
     limits: { maxResultRows: MAX_RESULT_ROWS, maxChartPoints: MAX_CHART_POINTS, maxVisuals: 50 },
   };
+}
+
+function serializeDomainSources(sources) {
+  return Object.fromEntries(
+    Object.entries(sources || {}).map(([role, source]) => [
+      role,
+      {
+        role,
+        label: source.label,
+        detectionConfidence: source.detectionConfidence,
+        primarySheet: source.primarySheet,
+        sheetNames: source.sheetNames,
+        evidence: source.evidence,
+      },
+    ]),
+  );
 }
 
 export async function recommendVisuals(uploadId, sheetName, access) {
@@ -104,7 +155,7 @@ export async function getAnalyticsSheet(uploadId, sheetName, access) {
 
 async function ensureAnalyticsData(upload) {
   const existing = await AnalyticsSheet.find({ uploadId: upload._id, parserVersion: ANALYTICS_VERSION }).sort({ sheetIndex: 1 }).lean();
-  if (existing.length) return existing;
+  if (existing.length) return { sheets: existing, excludedSheets: await readExcludedSheets(upload) };
 
   const lockKey = upload._id.toString();
   if (materializationLocks.has(lockKey)) return materializationLocks.get(lockKey);
@@ -113,8 +164,13 @@ async function ensureAnalyticsData(upload) {
   return materialization;
 }
 
+async function readExcludedSheets(upload) {
+  const parsed = await ParsedDataset.findOne({ uploadId: upload._id }).select('excludedSheets').lean();
+  return Array.isArray(parsed?.excludedSheets) ? parsed.excludedSheets : [];
+}
+
 async function materializeAnalyticsData(upload) {
-  const parsedSheets = await parseAllSpreadsheetSheets(upload.storagePath);
+  const { sheets: parsedSheets, excludedSheets } = await parseAllSpreadsheetSheets(upload.storagePath);
   await Promise.all([
     AnalyticsChunk.deleteMany({ uploadId: upload._id }),
     AnalyticsSheet.deleteMany({ uploadId: upload._id }),
@@ -140,6 +196,7 @@ async function materializeAnalyticsData(upload) {
       uploadId: upload._id,
       sheetName: parsedSheet.sheetName,
       sheetIndex: parsedSheet.sheetIndex,
+      headerRowIndex: parsedSheet.headerRowIndex ?? 0,
       rowCount: parsedSheet.rowCount,
       columnCount: parsedSheet.columnCount,
       fields,
@@ -147,7 +204,14 @@ async function materializeAnalyticsData(upload) {
     });
   }
 
-  return AnalyticsSheet.find({ uploadId: upload._id }).sort({ sheetIndex: 1 }).lean();
+  await ParsedDataset.updateOne(
+    { uploadId: upload._id },
+    { $set: { excludedSheets } },
+    { upsert: false },
+  );
+
+  const sheets = await AnalyticsSheet.find({ uploadId: upload._id }).sort({ sheetIndex: 1 }).lean();
+  return { sheets, excludedSheets };
 }
 
 export function classifyField(column, rowCount) {
@@ -204,7 +268,7 @@ async function getSheet(upload, requestedSheet) {
   if (!sheets.length) {
     const parsedDataset = await ParsedDataset.findOne({ uploadId: upload._id }).lean();
     if (!parsedDataset) await ensureParsedDataset(upload._id.toString());
-    sheets = await ensureAnalyticsData(upload);
+    ({ sheets } = await ensureAnalyticsData(upload));
   }
   return selectSheet(sheets, requestedSheet || sheets[0]?.sheetName);
 }
@@ -352,8 +416,8 @@ async function executeHistogram(uploadId, sheet, query) {
 
 export function buildRecommendations(sheet) {
   const fields = sheet.fields || [];
-  const domainMode = detectDomainMode(fields);
-  if (domainMode === 'sgm_telemetry') {
+  const sheetContext = resolveSheetDomainMode(sheet);
+  if (sheetContext.domainMode === 'sgm_telemetry') {
     return buildSgmTelemetryRecommendations(sheet, fields);
   }
 
@@ -770,6 +834,7 @@ function serializeSheet(sheet) {
   return {
     sheetName: sheet.sheetName,
     sheetIndex: sheet.sheetIndex,
+    headerRowIndex: sheet.headerRowIndex ?? 0,
     rowCount: sheet.rowCount,
     columnCount: sheet.columnCount,
     fields: sheet.fields,
@@ -803,268 +868,11 @@ function createHttpError(statusCode, message) {
   return error;
 }
 
-export function detectDomainMode(fields = []) {
-  const hasKeyOrLabel = (pattern) =>
-    fields.some((f) => pattern.test(f.key) || pattern.test(f.label));
+export const detectDomainMode = detectDatasetDomain;
 
-  const hasMeterId = hasKeyOrLabel(/meter.*(id|number|no)/i) || hasKeyOrLabel(/^meter$/i);
-  const hasConsumption = hasKeyOrLabel(/consum/i) || hasKeyOrLabel(/gas/i);
-  const hasVoltage = hasKeyOrLabel(/volt/i) || hasKeyOrLabel(/battery/i);
-  const hasSov = hasKeyOrLabel(/sov/i);
-  const hasBalance = hasKeyOrLabel(/balance/i);
-
-  if (hasMeterId && hasConsumption && (hasVoltage || hasSov || hasBalance)) {
-    return 'sgm_telemetry';
-  }
-
-  const hasInstalled = hasKeyOrLabel(/installed/i);
-  const hasComm = hasKeyOrLabel(/comm/i);
-  if (hasInstalled && hasComm) {
-    return 'hes_communication';
-  }
-
-  const hasCustomer = hasKeyOrLabel(/customer/i);
-  const hasReplaced = hasKeyOrLabel(/replaced/i);
-  if (hasCustomer && (hasMeterId || hasReplaced)) {
-    return 'sgm_registration';
-  }
-
-  return 'generic';
-}
-
-export async function computeSgmOperationalSummary(uploadId, sheet) {
-  if (!sheet) return null;
-  const latestPerMeter = new Map();
-  let totalRecords = 0;
-  let totalGas = 0;
-  const dateCounts = new Map();
-  const tamperMeters = new Set();
-  let totalTamperEvents = 0;
-
-  for await (const chunk of AnalyticsChunk.find({ uploadId, sheetName: sheet.sheetName }).sort({ chunkIndex: 1 }).lean().cursor()) {
-    for (const row of chunk.rows) {
-      totalRecords += 1;
-      const mid = String(row.meter_id || '').trim();
-      if (!mid) continue;
-
-      let dtRx = '';
-      if (row.date_rx instanceof Date) {
-        dtRx = row.date_rx.toISOString().slice(0, 10);
-      } else if (typeof row.date_rx === 'string') {
-        dtRx = row.date_rx.slice(0, 10);
-      }
-      const tmRx = String(row.timerx || '');
-      const recNo = Number(row.record_no) || 0;
-      const gas = Number(row.gas_consumption_m3) || 0;
-      totalGas += gas;
-
-      if (dtRx) {
-        dateCounts.set(dtRx, (dateCounts.get(dtRx) || 0) + 1);
-      }
-
-      const hasTamper = Number(row.battery_remove_tamper) > 0 || Number(row.case_tamper) > 0 || Number(row.magnet_tamper) > 0 || Number(row.sov_tamper) > 0 || Number(row.excessive_gas_flow) > 0;
-      if (hasTamper) {
-        tamperMeters.add(mid);
-        totalTamperEvents += 1;
-      }
-
-      const sortKey = `${dtRx}T${tmRx}#${String(recNo).padStart(6, '0')}`;
-      const existing = latestPerMeter.get(mid);
-      if (!existing || sortKey > existing.key) {
-        latestPerMeter.set(mid, {
-          key: sortKey,
-          meterId: mid,
-          dateRx: dtRx,
-          timeRx: tmRx,
-          recordNo: recNo,
-          gasConsumption: gas,
-          totalConsumption: Number(row.total_consumption_m3) || 0,
-          accountBalance: Number(row.account_balance),
-          eBalance: Number(row.e_balance),
-          sovStatus: String(row.sov_status || 'Unknown').trim(),
-          batteryVoltage: Number(row.battery_voltage_v),
-          rssi: Number(row.nb_iot_rssi),
-          temperature: Number(row.meter_internal_temperature_c),
-          tariff: String(row.tarrif_name || 'Standard').trim(),
-          batteryRemoveTamper: Number(row.battery_remove_tamper) || 0,
-          sovTamper: Number(row.sov_tamper) || 0,
-          excessiveGasFlow: Number(row.excessive_gas_flow) || 0,
-        });
-      }
-    }
-  }
-
-  const allMeters = [...latestPerMeter.values()];
-  const sortedDates = [...dateCounts.keys()].sort();
-  const latestDate = sortedDates[sortedDates.length - 1] || '';
-  const activeOnLatestDate = allMeters.filter((m) => m.dateRx === latestDate).length;
-  const installedFleet = allMeters.length;
-  const reportingPct = installedFleet > 0 ? Number(((activeOnLatestDate / installedFleet) * 100).toFixed(1)) : 0;
-
-  const lowBattery = allMeters.filter((m) => m.batteryVoltage > 0 && m.batteryVoltage < 3.55);
-  const zeroBattery = allMeters.filter((m) => m.batteryVoltage === 0);
-  const lowBalance = allMeters.filter((m) => !isNaN(m.accountBalance) && m.accountBalance < 100);
-  const eBalanceActive = allMeters.filter((m) => !isNaN(m.eBalance) && m.eBalance < 250);
-  const sovStuck = allMeters.filter((m) => m.sovStatus === 'SOV Stuck');
-  const sovNotPresent = allMeters.filter((m) => m.sovStatus === 'SOV Not Present');
-  const highTemp = allMeters.filter((m) => m.temperature > 40);
-  const noSignal = allMeters.filter((m) => m.rssi === 0);
-
-  const exceptions = [];
-  for (const m of allMeters) {
-    const issues = [];
-    if (m.sovStatus === 'SOV Stuck') issues.push('SOV Stuck');
-    if (m.batteryVoltage > 0 && m.batteryVoltage < 3.55) issues.push(`Low Battery (${m.batteryVoltage.toFixed(2)}V)`);
-    if (m.batteryVoltage === 0) issues.push('Zero Battery');
-    if (!isNaN(m.accountBalance) && m.accountBalance < 100) issues.push(`Low Balance (₹${m.accountBalance.toFixed(2)})`);
-    if (!isNaN(m.eBalance) && m.eBalance < 250) issues.push(`E-Balance Active (₹${m.eBalance.toFixed(2)})`);
-    if (m.temperature > 40) issues.push(`High Temp (${m.temperature}°C)`);
-    if (m.batteryRemoveTamper > 0) issues.push('Battery Tamper');
-    if (m.dateRx !== latestDate) issues.push(`Inactive on Latest Date (Last: ${m.dateRx || 'N/A'})`);
-
-    if (issues.length > 0) {
-      exceptions.push({
-        meterId: m.meterId,
-        dateRx: m.dateRx,
-        timeRx: m.timeRx,
-        latestDateTime: `${m.dateRx} ${m.timeRx}`.trim(),
-        sovStatus: m.sovStatus,
-        batteryVoltage: m.batteryVoltage,
-        accountBalance: m.accountBalance,
-        eBalance: m.eBalance,
-        temperature: m.temperature,
-        rssi: m.rssi,
-        gasConsumption: m.gasConsumption,
-        totalConsumption: m.totalConsumption,
-        tariff: m.tariff,
-        flags: issues,
-        issues,
-      });
-    }
-  }
-
-  return {
-    domain: 'sgm_telemetry',
-    installedMeters: installedFleet,
-    activeReportingMeters: activeOnLatestDate,
-    nonReportingMeters: installedFleet - activeOnLatestDate,
-    activeReportingPercentage: reportingPct,
-    reportingDate: latestDate,
-    totalGasConsumptionM3: Number(totalGas.toFixed(3)),
-    lowBatteryCount: lowBattery.length,
-    zeroBatteryCount: zeroBattery.length,
-    highTempCount: highTemp.length,
-    noSignalCount: noSignal.length,
-    sovStuckCount: sovStuck.length,
-    sovNotPresentCount: sovNotPresent.length,
-    lowBalanceCount: lowBalance.length,
-    eBalanceCount: eBalanceActive.length,
-    totalTamperEvents,
-    tamperAlertMetersCount: tamperMeters.size,
-    inactiveLatestCount: installedFleet - activeOnLatestDate,
-    fleet: {
-      totalRecords,
-      installedFleet,
-      activeReportingMeters: activeOnLatestDate,
-      nonReportingMeters: installedFleet - activeOnLatestDate,
-      reportingPercentage: reportingPct,
-      latestReportingDate: latestDate,
-      totalGasConsumptionM3: Number(totalGas.toFixed(3)),
-    },
-    health: {
-      lowBatteryCount: lowBattery.length,
-      zeroBatteryCount: zeroBattery.length,
-      highTempCount: highTemp.length,
-      noSignalCount: noSignal.length,
-      sovStuckCount: sovStuck.length,
-      sovNotPresentCount: sovNotPresent.length,
-    },
-    commercial: {
-      lowBalanceCount: lowBalance.length,
-      eBalanceActiveCount: eBalanceActive.length,
-    },
-    security: {
-      totalTamperEvents,
-      tamperAffectedMetersCount: tamperMeters.size,
-    },
-    exceptions: exceptions.slice(0, 150),
-    takeaways: {
-      overview: `Fleet Status: ${activeOnLatestDate} of ${installedFleet} meters (${reportingPct}%) reported telemetry on latest date (${latestDate}).`,
-      health: `Health Diagnostics: ${lowBattery.length} meters have cell voltage below 3.55V; ${sovStuck.length} meters have SOV Stuck failure.`,
-      consumption: `Gas Consumption: Total observed volume is ${Number(totalGas.toFixed(2))} m³ across ${installedFleet} meters.`,
-      operations: `Commercial Credit: ${lowBalance.length} accounts have balance below ₹100; ${eBalanceActive.length} meters are actively running on E-Balance (<₹250).`,
-      events: `Security & Events: ${tamperMeters.size} unique meters logged tamper events (${totalTamperEvents} total event records).`,
-      exceptions: `${exceptions.length} meters require operational review across valve, battery, credit, and connectivity flags.`,
-    },
-  };
-}
-
-function buildSgmTelemetryRecommendations(_sheet, fields) {
-  const visuals = [];
-  const fieldKey = (pattern) => fields.find((f) => pattern.test(f.key) || pattern.test(f.label))?.key || null;
-
-  const meterIdKey = fieldKey(/meter.*(id|number|no)/i) || 'meter_id';
-  const dateRxKey = fieldKey(/date.*rx/i) || fieldKey(/^date$/i) || 'date_rx';
-  const gasConsKey = fieldKey(/gas.*consum/i) || fieldKey(/consum.*m3/i) || 'gas_consumption_m3';
-  const totalConsKey = fieldKey(/total.*consum/i) || 'total_consumption_m3';
-  const batteryVoltKey = fieldKey(/battery.*volt/i) || fieldKey(/volt/i) || 'battery_voltage_v';
-  const rssiKey = fieldKey(/rssi/i) || 'nb_iot_rssi';
-  const tempKey = fieldKey(/temp/i) || 'meter_internal_temperature_c';
-  const balanceKey = fieldKey(/account.*balance/i) || fieldKey(/^balance$/i) || 'account_balance';
-  const eBalanceKey = fieldKey(/e.*balance/i) || 'e_balance';
-  const tariffKey = fieldKey(/tarr?iff.*name/i) || fieldKey(/tariff/i) || 'tarrif_name';
-  const sovStatusKey = fieldKey(/sov.*status/i) || fieldKey(/sov/i) || 'sov_status';
-  const battTamperKey = fieldKey(/battery.*remove/i) || 'battery_remove_tamper';
-  const sovTamperKey = fieldKey(/sov.*tamper/i) || 'sov_tamper';
-  const flowTamperKey = fieldKey(/excessive.*flow/i) || 'excessive_gas_flow';
-  const checksumKey = fieldKey(/checksum/i) || 'checksum';
-
-  const add = (visual) => {
-    visuals.push({
-      id: randomUUID(),
-      filters: [],
-      sort: visual.sort || 'metricDesc',
-      topN: visual.topN || 10,
-      options: { showLegend: true, showLabels: false, stacked: false, ...visual.options },
-      ...visual,
-    });
-  };
-
-  // Section 1: Overview & Fleet
-  add({ type: 'kpi', yField: meterIdKey, aggregation: 'count', title: 'Total Telemetry Records', section: 'Overview & Key Metrics', description: 'Total packet transmissions received in the observed period.' });
-  add({ type: 'kpi', yField: meterIdKey, aggregation: 'distinctCount', title: 'Installed Fleet (Unique Meters)', section: 'Overview & Key Metrics', description: 'Total distinct provisioned smart gas meters.' });
-  add({ type: 'kpi', yField: gasConsKey, aggregation: 'sum', title: 'Total Gas Consumption (m³)', section: 'Overview & Key Metrics', description: 'Cumulative gas volume delivered in the observed period.' });
-  add({ type: 'kpi', yField: gasConsKey, aggregation: 'average', title: 'Average Gas Consumption (m³)', section: 'Overview & Key Metrics', description: 'Average volume delivered per reading interval.' });
-
-  // Section 2: Health & Telemetry
-  add({ type: 'kpi', yField: batteryVoltKey, aggregation: 'average', title: 'Average Battery Voltage (V)', section: 'Health & Telemetry', description: 'Fleet average primary cell voltage.' });
-  add({ type: 'kpi', yField: rssiKey, aggregation: 'average', title: 'Average NB-IoT RSSI', section: 'Health & Telemetry', description: 'Fleet average cellular signal reception quality.' });
-  add({ type: 'histogram', yField: batteryVoltKey, aggregation: 'count', topN: 12, title: 'Battery Voltage (V) distribution', section: 'Health & Telemetry', description: 'Shows cell voltage spread and highlights meters approaching low voltage threshold (<3.55V).' });
-  add({ type: 'histogram', yField: rssiKey, aggregation: 'count', topN: 10, title: 'NB-IoT RSSI distribution', section: 'Health & Telemetry', description: 'Shows cellular reception levels and unmeasured or loss of RF signal.' });
-  add({ type: 'histogram', yField: tempKey, aggregation: 'count', topN: 10, title: 'Meter Internal Temperature (°C) distribution', section: 'Health & Telemetry', description: 'Shows temperature spread and highlights thermal anomalies (>40°C).' });
-
-  // Section 3: Consumption & Usage Analysis
-  add({ type: 'line', xField: dateRxKey, yField: gasConsKey, aggregation: 'average', sort: 'alphabeticalAsc', topN: 30, title: 'Gas Consumption (m3) over time', section: 'Consumption & Usage Analysis', description: 'Tracks daily average gas consumption trends across the fleet.' });
-  add({ type: 'line', xField: dateRxKey, yField: totalConsKey, aggregation: 'sum', sort: 'alphabeticalAsc', topN: 30, title: 'Total Consumption (m3) over time', section: 'Consumption & Usage Analysis', description: 'Tracks cumulative meter register advancement across reporting dates.' });
-  add({ type: 'column', xField: meterIdKey, yField: gasConsKey, aggregation: 'sum', sort: 'metricDesc', topN: 10, title: 'Top 10 Meters by Gas Consumption (m3)', section: 'Consumption & Usage Analysis', description: 'Identifies high-demand customer meters accounting for majority volume.' });
-  add({ type: 'histogram', yField: gasConsKey, aggregation: 'count', topN: 15, title: 'Gas Consumption (m3) distribution', section: 'Consumption & Usage Analysis', description: 'Reveals consumption spread, zero-usage frequency, and high-volume intervals (>0.01 m³).' });
-
-  // Section 4: Operations & Financial
-  add({ type: 'histogram', yField: balanceKey, aggregation: 'count', topN: 12, title: 'Account Balance (₹) distribution', section: 'Operations & Financial', description: 'Exposes customer account balance spread and low balance frequency (<₹100).' });
-  add({ type: 'histogram', yField: eBalanceKey, aggregation: 'count', topN: 10, title: 'E-Balance (₹) distribution', section: 'Operations & Financial', description: 'Exposes reserve credit levels and active E-balance utilization (<₹250).' });
-  add({ type: 'column', xField: tariffKey, yField: meterIdKey, aggregation: 'count', sort: 'metricDesc', topN: 5, title: 'Tariff Classification breakdown', section: 'Operations & Financial', description: 'Shows proportion of meters on Standard tariff vs Undefined rate plans.' });
-  add({ type: 'column', xField: tariffKey, yField: gasConsKey, aggregation: 'average', sort: 'metricDesc', topN: 5, title: 'Average Gas Consumption (m3) by Tarrif Name', section: 'Operations & Financial', description: 'Compares average consumption across rate categories.' });
-
-  // Section 5: Events & Status
-  add({ type: 'column', xField: sovStatusKey, yField: meterIdKey, aggregation: 'count', sort: 'metricDesc', topN: 10, title: 'SOV Status breakdown', section: 'Events & Status', description: 'Quantifies meters in Open, Closed, Not Present, and Stuck states.' });
-  add({ type: 'scatter', xField: batteryVoltKey, yField: gasConsKey, title: 'Gas Consumption (m3) vs Battery Voltage (V)', section: 'Events & Status', description: 'Correlates valve actuator and telemetry load against cell voltage.' });
-  add({ type: 'column', xField: battTamperKey, yField: meterIdKey, aggregation: 'count', sort: 'metricDesc', topN: 5, title: 'Battery Remove Tamper breakdown', section: 'Events & Status', description: 'Quantifies physical power disconnect events and unaffected meters.' });
-  add({ type: 'column', xField: sovTamperKey, yField: meterIdKey, aggregation: 'count', sort: 'metricDesc', topN: 5, title: 'SOV Tamper breakdown', section: 'Events & Status', description: 'Monitors physical valve actuator interference events.' });
-  add({ type: 'column', xField: flowTamperKey, yField: meterIdKey, aggregation: 'count', sort: 'metricDesc', topN: 5, title: 'Excessive Gas Flow breakdown', section: 'Events & Status', description: 'Detects pipeline burst or runaway flow safety threshold breaches.' });
-
-  // Section 6: Data Quality & Records
-  add({ type: 'column', xField: checksumKey, yField: meterIdKey, aggregation: 'count', sort: 'metricDesc', topN: 5, title: 'Checksum breakdown', section: 'Data Quality & Records', description: 'Confirms 100% telemetry packet transmission validity.' });
-  add({ type: 'table', xField: meterIdKey, yField: gasConsKey, legendField: batteryVoltKey, sizeField: sovStatusKey, topN: 15, title: 'Energy sample records', section: 'Data Quality & Records', description: 'Shows bounded raw records for operational verification.' });
-
-  return visuals;
-}
+export {
+  DOMAIN_METRIC_DEFINITIONS,
+  OPERATIONAL_THRESHOLDS,
+  computeSgmOperationalSummary,
+  buildSgmTelemetryRecommendations,
+};

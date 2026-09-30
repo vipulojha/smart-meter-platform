@@ -101,6 +101,7 @@ async function parseAndPersist(upload, parser) {
       previewRows: parsed.previewRows,
       sheetName: parsed.sheetName,
       sheetNames: parsed.sheetNames,
+      excludedSheets: parsed.excludedSheets ?? [],
       validation: parsed.validation,
       profile: {
         dataset: {
@@ -151,6 +152,7 @@ async function parseAndPersist(upload, parser) {
       previewRows: [],
       sheetName: null,
       sheetNames: [],
+      excludedSheets: [],
       validation: {
         isValid: false,
         issues: [],
@@ -226,6 +228,7 @@ async function persistParsedDataset(uploadId, payload) {
       },
       sheetName: payload.sheetName ?? null,
       sheetNames: payload.sheetNames ?? [],
+      excludedSheets: payload.excludedSheets ?? [],
       validation: payload.validation ?? { isValid: true, issues: [] },
       errorMessage: payload.errorMessage ?? null,
       parsedAt: payload.parsedAt ?? null,
@@ -261,6 +264,7 @@ function buildPreviewResponse(upload, parsedDataset) {
     profile: parsedDataset.profile || null,
     sheetName: parsedDataset.sheetName || null,
     sheetNames: parsedDataset.sheetNames || [],
+    excludedSheets: parsedDataset.excludedSheets || [],
     validation: parsedDataset.validation || { isValid: true, issues: [] },
     errorMessage: parsedDataset.errorMessage || null,
     parsedAt: parsedDataset.parsedAt || null,

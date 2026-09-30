@@ -215,6 +215,24 @@ describe('Cross-User Data Isolation and Server-Side Ownership Enforcement', () =
       expect(ws.body.data.visuals[0].title).toBe('User A Energy Visual');
     });
 
+    test('generic dataset metadata carries the section vocabulary but no smart-meter operational rules', async () => {
+      const meta = await request(app)
+        .get(`/api/analytics/${datasetAId}/metadata`)
+        .set('Authorization', `Bearer ${tokenA}`);
+
+      expect(meta.status).toBe(200);
+      expect(meta.body.data.domainMode).toBe('generic');
+
+      // Dashboard section structure is generic and always published.
+      expect(meta.body.data.sections).toBeTruthy();
+      expect(Object.values(meta.body.data.sections)).toContain('Overview & Key Metrics');
+
+      // Smart-meter operational rules must not leak into a generic dataset.
+      expect(meta.body.data.operationalThresholds).toBeUndefined();
+      expect(meta.body.data.domainMetrics).toBeUndefined();
+      expect(meta.body.data.operationalSummary).toBeFalsy();
+    });
+
     test('User A can generate and export their own reports', async () => {
       const profileReport = await request(app)
         .get(`/api/reports/${datasetAId}/profile`)
@@ -408,6 +426,23 @@ describe('Cross-User Data Isolation and Server-Side Ownership Enforcement', () =
           .set('Authorization', `Bearer ${tokenA}`);
         expect(xlsx.status).toBe(403);
       }
+    });
+
+    test('User A cannot run meter drilldown against User B dataset, and never receives a payload', async () => {
+      const forbidden = await request(app)
+        .get(`/api/analytics/${datasetBId}/meter-drilldown`)
+        .set('Authorization', `Bearer ${tokenA}`);
+      expect(forbidden.status).toBe(403);
+      expect(forbidden.body.data).toBeUndefined();
+      expect(forbidden.body.error?.message ?? forbidden.body.message).toBeTruthy();
+
+      // Ownership is enforced before any domain or filter handling, so an
+      // attacker cannot use the drilldown response shape to fingerprint data.
+      const forgedSheet = await request(app)
+        .get(`/api/analytics/${datasetBId}/meter-drilldown?sheet=Energy&page=1&pageSize=200&onlyExceptions=true`)
+        .set('Authorization', `Bearer ${tokenA}`);
+      expect(forgedSheet.status).toBe(403);
+      expect(JSON.stringify(forgedSheet.body)).not.toContain('measurement');
     });
   });
 

@@ -80,10 +80,10 @@ def create_native_workbook(data):
 
     current_dash_row = 14
 
-    # 2.5 Operational Fleet Summary (if domainMode is SGM)
+    # 2.5 Operational Observed Fleet Summary (if domainMode is SGM)
     op = report.get("operationalSummary")
     if op:
-        ws_dash[f"B{current_dash_row}"] = "Smart Meter Operational Fleet Summary"
+        ws_dash[f"B{current_dash_row}"] = "Smart Meter Operational Observed Fleet Summary"
         ws_dash[f"B{current_dash_row}"].font = section_font
         current_dash_row += 1
         
@@ -97,16 +97,46 @@ def create_native_workbook(data):
             ws_dash[f"{col_letter}{current_dash_row}"].border = thin_border
         current_dash_row += 1
         
+        # Thresholds are supplied by the server. Labels are only rendered when a
+        # threshold was actually published, so no rule is invented here.
+        thresholds = op.get("thresholds") or {}
+        low_battery_v = thresholds.get("LOW_BATTERY_V")
+        low_balance = thresholds.get("LOW_ACCOUNT_BALANCE_INR")
+        e_balance = thresholds.get("E_BALANCE_ACTIVE_INR")
+
         fleet_metrics = [
-            ("Installed Fleet", op.get("installedMeters", 0), "meters", "Total distinct physical meters installed"),
-            ("Active Reporting Fleet", op.get("activeReportingMeters", 0), "meters", f"Reporting on latest date ({op.get('reportingDate', 'N/A')})"),
-            ("Active Reporting Rate", f"{op.get('activeReportingPercentage', 0)}%", "%", "Fleet proportion reporting on latest date"),
-            ("Low Battery (< 3.55V)", op.get("lowBatteryCount", 0), "meters", "Latest battery voltage < 3.55 V"),
-            ("Low Account Balance (< ₹100)", op.get("lowBalanceCount", 0), "meters", "Latest account balance < ₹100"),
-            ("Active E-Balance (< ₹250)", op.get("eBalanceCount", 0), "meters", "Running on emergency credit"),
-            ("SOV Stuck Meters", op.get("sovStuckCount", 0), "meters", "Valve status = SOV Stuck"),
-            ("Tamper Alert Meters", op.get("tamperAlertMetersCount", 0), "meters", "Meters with tamper/security flags"),
+            ("Observed Meters", op.get("observedMeters", 0), "meters", "Distinct meters that sent at least one telemetry record in the observed period. Not the installed fleet."),
+            ("Active Reporting Observed Meters", op.get("activeReportingMeters", 0), "meters", f"Observed meters reporting on latest available date ({op.get('reportingDate', 'N/A')})"),
+            ("Observed Reporting Rate", f"{op.get('activeReportingPercentage', 0)}%", "%", "Share of the observed population reporting on the latest available date"),
         ]
+        if low_battery_v is not None:
+            fleet_metrics.append((
+                f"Low Battery (< {low_battery_v}V)",
+                op.get("lowBatteryCount", 0),
+                "meters",
+                f"Latest battery voltage below {low_battery_v} V",
+            ))
+        if low_balance is not None:
+            fleet_metrics.append((
+                f"Low Account Balance (< Rs {low_balance})",
+                op.get("lowBalanceCount", 0),
+                "meters",
+                f"Latest account balance below Rs {low_balance}",
+            ))
+        if e_balance is not None:
+            fleet_metrics.append((
+                f"Active E-Balance (< Rs {e_balance})",
+                op.get("eBalanceCount", 0),
+                "meters",
+                f"Latest E-Balance below Rs {e_balance}",
+            ))
+        fleet_metrics.extend([
+            ("SOV Stuck Meters", op.get("sovStuckCount", 0), "meters", "Latest valve status is SOV Stuck"),
+            ("SOV Status Unrecognized", op.get("sovUnknownCount", 0), "meters", "Latest SOV status outside the verified set of states"),
+            ("Unmeasured Signal Meters", op.get("unmeasuredSignalCount", 0), "meters", "Latest RSSI raw reading is the zero placeholder (no measurement recorded)"),
+            ("Tamper-Affected Meters", op.get("tamperAlertMetersCount", 0), "meters", "Meters with at least one non-zero tamper indicator"),
+            ("Tamper Indicator Rows", op.get("tamperIndicatorRowCount", 0), "rows", "Records carrying a non-zero tamper indicator. Counter semantics unresolved; not a verified event count."),
+        ])
         for title, val, unit, detail in fleet_metrics:
             ws_dash[f"B{current_dash_row}"] = title
             ws_dash[f"B{current_dash_row}"].font = bold_font
@@ -379,10 +409,15 @@ def create_native_workbook(data):
         ws_ex.views.sheetView[0].showGridLines = True
         ws_ex["A1"] = "Smart Meter Operational Exceptions & Attention Required"
         ws_ex["A1"].font = section_font
-        ws_ex["A2"] = f"Reporting Date: {op.get('reportingDate', 'N/A')} | Total Affected Meters: {len(op.get('exceptions', []))}"
+        ws_ex["A2"] = (
+            f"Reporting Date: {op.get('reportingDate', 'N/A')} | Observed Meters: {op.get('observedMeters', 0)}"
+            f" | Meters Requiring Review: {op.get('exceptionCount', len(op.get('exceptions', [])))}"
+        )
         ws_ex["A2"].font = muted_font
         
-        headers = ["Meter ID", "Latest Date/Time", "SOV Status", "Battery Voltage (V)", "RSSI (dBm)", "Temp (°C)", "Account Balance (₹)", "E-Balance (₹)", "Gas (m³)", "Flagged Issues"]
+        # The RSSI column is an unsigned raw reading, so the header must not
+        # claim a dBm unit. Units are written in ASCII to match the JS exporter.
+        headers = ["Meter ID", "Latest Date/Time", "SOV Status", "Battery Voltage (V)", "RSSI (raw)", "Temp (degC)", "Account Balance (Rs)", "E-Balance (Rs)", "Gas (m3)", "Flagged Issues"]
         for col_idx, h in enumerate(headers, start=1):
             cell = ws_ex.cell(row=4, column=col_idx, value=h)
             cell.font = bold_font
