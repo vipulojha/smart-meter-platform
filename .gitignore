@@ -56,3 +56,7 @@ Thumbs.db
 .vscode/
 .idea/
 .tmp-m8/
+
+# Local agent tooling state (project uses npm; pnpm lockfile is not tracked)
+.gsd/
+pnpm-lock.yaml
