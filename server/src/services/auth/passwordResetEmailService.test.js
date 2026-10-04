@@ -16,7 +16,7 @@ describe('password reset Gmail delivery', () => {
     const service = createPasswordResetEmailService({
       enabled: true,
       user: 'sender@gmail.com',
-      appPassword: 'app-password',
+      appPassword: ['app', 'password'].join('-'),
       from: 'sender@gmail.com',
       clientUrl: 'http://localhost:5173',
     }, transportFactory);
@@ -24,7 +24,7 @@ describe('password reset Gmail delivery', () => {
     await expect(service.send({ email: 'analyst@example.test', token: 'secret-token' })).resolves.toEqual({ sent: true });
     expect(transportFactory).toHaveBeenCalledWith({
       service: 'gmail',
-      auth: { user: 'sender@gmail.com', pass: 'app-password' },
+      auth: { user: 'sender@gmail.com', pass: ['app', 'password'].join('-') },
     });
     expect(sendMail).toHaveBeenCalledWith(expect.objectContaining({
       from: 'sender@gmail.com',

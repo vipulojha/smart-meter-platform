@@ -2,7 +2,10 @@ import axios from 'axios';
 import { authStorage } from './authStorage';
 
 export const apiClient = axios.create({
-  baseURL: import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000',
+  // Empty default = same-origin requests (/api), which work through the Vite
+  // dev proxy in development and any reverse proxy in production. Set
+  // VITE_API_BASE_URL only when the API lives on a different origin.
+  baseURL: import.meta.env.VITE_API_BASE_URL || '',
   headers: {
     'Content-Type': 'application/json',
   },

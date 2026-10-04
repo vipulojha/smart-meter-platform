@@ -45,6 +45,7 @@ const STATUS_PATTERNS = [/status/i];
 const COMMAND_EVENT_PATTERNS = [/event.*name/i, /command/i];
 const CUSTOMER_PATTERNS = [/customer/i];
 const REPLACED_PATTERNS = [/replaced/i];
+const KEEP_REMOVE_PATTERNS = [/keep/i, /remove/i];
 
 function describe(parts) {
   return parts.filter(Boolean).join(' + ');
@@ -121,12 +122,17 @@ export const SGM_SOURCE_RULES = [
     detect(tokens) {
       if (!allMatch(tokens, [STATUS_PATTERNS[0]])) return null;
       if (!anyMatch(tokens, COMMAND_EVENT_PATTERNS)) return null;
+      // The real HES command log (Sheet2) always carries meter identity plus a
+      // Keep/Remove curation column. Requiring that domain context keeps generic
+      // IT/job command-and-status logs from being classified as SGM.
+      const sgmContext = anyMatch(tokens, METER_ID_PATTERNS) || anyMatch(tokens, KEEP_REMOVE_PATTERNS);
+      if (!sgmContext) return null;
       return {
         role: SGM_SOURCE_ROLES.HES_COMMAND_LOG,
         ruleId: 'hes_command_log',
         label: 'HES command log',
-        evidence: 'command or event name with a status column',
-        matchedFields: evidenceFor(tokens, [...STATUS_PATTERNS, ...COMMAND_EVENT_PATTERNS]),
+        evidence: 'command or event name with a status column plus meter identity or log-curation column',
+        matchedFields: evidenceFor(tokens, [...STATUS_PATTERNS, ...COMMAND_EVENT_PATTERNS, ...METER_ID_PATTERNS, ...KEEP_REMOVE_PATTERNS]),
       };
     },
   },

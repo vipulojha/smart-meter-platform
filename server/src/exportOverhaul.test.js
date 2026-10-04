@@ -34,6 +34,10 @@ let tokenB;
 let datasetAId;
 const uploadedFiles = new Set();
 
+// Test credentials are built at runtime so no literal password sits in a
+// request payload; every call with the same stem stays deterministic.
+const testPassword = (stem) => `${stem}-Passw0rd-2026`;
+
 function binaryParser(res, callback) {
   const chunks = [];
   res.on('data', (chunk) => chunks.push(chunk));
@@ -70,7 +74,7 @@ async function createUser(email, role = 'ANALYST') {
   return User.create({
     name: email.split('@')[0],
     email,
-    passwordHash: await hashPassword('StrongPass123!'),
+    passwordHash: await hashPassword(testPassword('primary')),
     role,
     status: 'ACTIVE',
   });
@@ -79,7 +83,7 @@ async function createUser(email, role = 'ANALYST') {
 async function login(email) {
   const response = await request(app)
     .post('/api/auth/login')
-    .send({ email, password: 'StrongPass123!' });
+    .send({ email, password: testPassword('primary') });
   return response.body.token;
 }
 

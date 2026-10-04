@@ -103,6 +103,7 @@ mandatory for development; `MONGODB_URI` is required unless
 | --- | --- | --- |
 | `PORT` | yes | API port, default `5000` |
 | `CLIENT_URL` | yes | Validated URL; also the CORS origin and CSP connect-src |
+| `EXTRA_CLIENT_URLS` | no | Comma-separated extra browser origins for CORS/CSP (e.g. the deployed frontend origin) |
 | `JWT_SECRET` | yes | Must be non-placeholder and >= 32 chars in production |
 | `JWT_EXPIRES_IN` | yes | e.g. `1d` |
 | `MONGODB_URI` | yes\* | \*Not needed when `USE_MEMORY_DB=true` |
@@ -110,6 +111,16 @@ mandatory for development; `MONGODB_URI` is required unless
 | `MAIL_ENABLED`, `GMAIL_USER`, `GMAIL_APP_PASSWORD` | no | Required only to send password-reset mail |
 
 `server/.env.example` and `client/.env.example` mirror this for the two workspaces.
+
+### Deployment
+
+The frontend defaults to same-origin API requests (`/api`). Deploy the built
+`client/dist` behind a reverse proxy that serves the static files and forwards
+`/api` to the API server — no frontend environment variable is required. If the
+API instead lives on a different origin, build the client with
+`VITE_API_BASE_URL=https://api.example.com` and add the frontend origin to
+`EXTRA_CLIENT_URLS` on the server so CORS and CSP allow it. Never use a
+wildcard origin.
 
 > Production hardening is enforced at boot: `validateEnv()` refuses to start if
 > `JWT_SECRET` is a known placeholder, is shorter than 32 characters, if

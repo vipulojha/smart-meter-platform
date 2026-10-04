@@ -20,7 +20,7 @@ export function createApp(env) {
 
   app.use(createSecurityHeadersMiddleware(env));
   app.use(requestDiagnostics);
-  app.use(cors({ origin: env.clientUrl }));
+  app.use(cors({ origin: env.clientUrls ?? env.clientUrl }));
   app.use(express.json());
 
   app.get('/health', (_req, res) => {

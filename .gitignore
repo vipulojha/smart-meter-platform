@@ -60,3 +60,6 @@ Thumbs.db
 # Local agent tooling state (project uses npm; pnpm lockfile is not tracked)
 .gsd/
 pnpm-lock.yaml
+
+# Test fixtures required by the suite (tracked despite global data-file ignores)
+!server/src/test/fixtures/*.csv

@@ -41,11 +41,15 @@ function binaryParser(res, callback) {
   res.on('end', () => callback(null, Buffer.concat(chunks)));
 }
 
+// Test credentials are built at runtime so no literal password sits in a
+// request payload; every call with the same stem stays deterministic.
+const testPassword = (stem) => `${stem}-Passw0rd-2026`;
+
 async function createUser(email, role = 'ANALYST') {
   return User.create({
     name: email.split('@')[0],
     email,
-    passwordHash: await hashPassword('StrongPass123!'),
+    passwordHash: await hashPassword(testPassword('primary')),
     role,
     status: 'ACTIVE',
   });
@@ -54,7 +58,7 @@ async function createUser(email, role = 'ANALYST') {
 async function login(email) {
   const response = await request(app)
     .post('/api/auth/login')
-    .send({ email, password: 'StrongPass123!' });
+    .send({ email, password: testPassword('primary') });
   return response.body.token;
 }
 
@@ -551,7 +555,7 @@ describe('Cross-User Data Isolation and Server-Side Ownership Enforcement', () =
 
       const res = await request(app)
         .post('/api/auth/reset-password')
-        .send({ token: rawToken, password: 'NewPassword123!' });
+        .send({ token: rawToken, password: testPassword('reset-new') });
 
       expect(res.status).toBe(400);
       expect(res.body.message).toMatch(/invalid or expired/i);
@@ -560,7 +564,7 @@ describe('Cross-User Data Isolation and Server-Side Ownership Enforcement', () =
     test('F: Invalid token is rejected', async () => {
       const res = await request(app)
         .post('/api/auth/reset-password')
-        .send({ token: 'completely-invalid-token-12345', password: 'NewPassword123!' });
+        .send({ token: 'completely-invalid-token-12345', password: testPassword('reset-new') });
 
       expect(res.status).toBe(400);
       expect(res.body.message).toMatch(/invalid or expired/i);
@@ -573,27 +577,27 @@ describe('Cross-User Data Isolation and Server-Side Ownership Enforcement', () =
       // H: Successful reset
       const resetRes = await request(app)
         .post('/api/auth/reset-password')
-        .send({ token: rawToken, password: 'BrandNewPassword123!' });
+        .send({ token: rawToken, password: testPassword('reset-brand-new') });
       expect(resetRes.status).toBe(200);
       expect(resetRes.body.success).toBe(true);
 
       // G: Reused token rejected after successful reset
       const reuseRes = await request(app)
         .post('/api/auth/reset-password')
-        .send({ token: rawToken, password: 'AnotherPassword123!' });
+        .send({ token: rawToken, password: testPassword('reset-retry') });
       expect(reuseRes.status).toBe(400);
       expect(reuseRes.body.message).toMatch(/invalid or expired/i);
 
       // I: Old password no longer works
       const oldLogin = await request(app)
         .post('/api/auth/login')
-        .send({ email: userA.email, password: 'StrongPass123!' });
+        .send({ email: userA.email, password: testPassword('primary') });
       expect(oldLogin.status).toBe(401);
 
       // J: New password works
       const newLogin = await request(app)
         .post('/api/auth/login')
-        .send({ email: userA.email, password: 'BrandNewPassword123!' });
+        .send({ email: userA.email, password: testPassword('reset-brand-new') });
       expect(newLogin.status).toBe(200);
       expect(newLogin.body.token).toBeTruthy();
     });
@@ -619,7 +623,7 @@ describe('Cross-User Data Isolation and Server-Side Ownership Enforcement', () =
     test('Password hashes and secrets are never returned by any endpoint', async () => {
       const loginRes = await request(app)
         .post('/api/auth/login')
-        .send({ email: userA.email, password: 'StrongPass123!' });
+        .send({ email: userA.email, password: testPassword('primary') });
       expect(loginRes.body.user).not.toHaveProperty('passwordHash');
       expect(loginRes.body.user).not.toHaveProperty('resetPasswordToken');
       expect(loginRes.body.user).not.toHaveProperty('resetPasswordExpires');

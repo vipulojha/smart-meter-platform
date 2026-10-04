@@ -44,6 +44,10 @@ export function validateEnv() {
   }
 
   validateUrl('CLIENT_URL', process.env.CLIENT_URL);
+  const extraClientUrls = getExtraClientUrls();
+  for (const extraUrl of extraClientUrls) {
+    validateUrl('EXTRA_CLIENT_URLS', extraUrl);
+  }
   validatePort(process.env.PORT);
 
   if (isProduction) {
@@ -59,6 +63,7 @@ export function validateEnv() {
     isProduction,
     port: process.env.PORT,
     clientUrl: process.env.CLIENT_URL,
+    clientUrls: [process.env.CLIENT_URL, ...extraClientUrls],
     mongodbUri: process.env.MONGODB_URI,
     jwtSecret: process.env.JWT_SECRET,
     jwtExpiresIn: process.env.JWT_EXPIRES_IN,
@@ -158,6 +163,14 @@ function validateUrl(key, value, protocols = ['http:', 'https:']) {
   } catch {
     throw new Error(`${key} must be a valid URL.`);
   }
+}
+
+// Optional comma-separated list of additional browser origins allowed by CORS
+// (e.g. the deployed frontend origin when it differs from CLIENT_URL).
+function getExtraClientUrls() {
+  const raw = (process.env.EXTRA_CLIENT_URLS || '').trim();
+  if (!raw) return [];
+  return raw.split(',').map((value) => value.trim()).filter(Boolean);
 }
 
 function validateEmail(key, value) {

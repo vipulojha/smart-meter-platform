@@ -159,7 +159,10 @@ async function readCsvRows(filePath) {
     dynamicTyping: false,
   });
 
-  if (parsed.errors?.length) {
+  // Papa reports "UndetectableDelimiter" for single-column files; the rows
+  // still parse correctly, so only real data errors reject the upload.
+  const dataErrors = (parsed.errors ?? []).filter((error) => error?.code !== 'UndetectableDelimiter');
+  if (dataErrors.length) {
     throw createParsingError('The uploaded CSV file could not be parsed.');
   }
 

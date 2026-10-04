@@ -21,6 +21,11 @@ export const EXCLUSION_REASONS = Object.freeze({
 const MAX_HEADER_SEARCH_ROWS = 10;
 /** Minimum populated columns for a row to be considered a header. */
 const MIN_HEADER_COLUMNS = 2;
+/**
+ * All-textual single-column sheets this short are title banners or KPI tiles,
+ * not lists. Typed columns (numbers/dates) need only one data row.
+ */
+const MIN_SINGLE_COLUMN_TEXTUAL_DATA_ROWS = 3;
 /** A header must fill at least this share of the detected table width. */
 const MIN_HEADER_WIDTH_RATIO = 0.5;
 /** A header must be at least this share textual (labels, not data). */
@@ -92,6 +97,87 @@ function findHeaderCandidate(rows, tableWidth) {
   return null;
 }
 
+const TYPED_VALUE_PATTERN = /^\d{4}-\d{2}-\d{2}/;
+
+function isTypedValue(value) {
+  if (typeof value === 'number' || typeof value === 'boolean') return true;
+  if (value instanceof Date) return true;
+  if (typeof value !== 'string') return false;
+  const text = value.trim();
+  if (!text) return false;
+  return TYPED_VALUE_PATTERN.test(text) || Number.isFinite(Number(text));
+}
+
+/**
+ * Single-column grids get their own classifier: the multi-column header rules
+ * cannot apply (a lone label always "fills" the width), and presentation
+ * content such as title banners or one-value KPI tiles must stay excluded.
+ */
+function classifySingleColumnSheet(grid, populatedRowCount) {
+  const limit = Math.min(grid.length, MAX_HEADER_SEARCH_ROWS);
+  let headerIndex = -1;
+  for (let index = 0; index < limit; index += 1) {
+    const value = grid[index].find(isFilled);
+    if (isTextual(value)) {
+      headerIndex = index;
+      break;
+    }
+  }
+
+  if (headerIndex === -1) {
+    return excluded(grid, populatedRowCount, EXCLUSION_REASONS.NO_HEADER, 'No textual column label could be identified within the leading rows.');
+  }
+
+  const dataRows = grid
+    .slice(headerIndex + 1)
+    .filter((row) => countFilled(row) > 0);
+
+  if (dataRows.length === 0) {
+    return excluded(grid, populatedRowCount, EXCLUSION_REASONS.NO_DATA_ROWS, 'Header row found but no populated data rows follow it.');
+  }
+
+  if (dataRows.length < 2) {
+    return excluded(
+      grid,
+      populatedRowCount,
+      EXCLUSION_REASONS.PRESENTATION,
+      'Single-column layout with a single value under the label; read as a KPI tile, not a table.',
+    );
+  }
+
+  const typedDataRows = dataRows.filter((row) => isTypedValue(row.find(isFilled))).length;
+  if (typedDataRows === 0 && dataRows.length < MIN_SINGLE_COLUMN_TEXTUAL_DATA_ROWS) {
+    return excluded(
+      grid,
+      populatedRowCount,
+      EXCLUSION_REASONS.TITLE_ONLY,
+      `Single-column layout with only ${dataRows.length} label-like value${dataRows.length === 1 ? '' : 's'}; read as a title or KPI tile, not a table.`,
+    );
+  }
+
+  return {
+    tabular: true,
+    headerRowIndex: headerIndex,
+    dataStartRow: headerIndex + 1,
+    tableWidth: 1,
+    populatedRowCount,
+    exclusionReason: null,
+    exclusionDetail: null,
+  };
+}
+
+function excluded(grid, populatedRowCount, reason, detail) {
+  return {
+    tabular: false,
+    headerRowIndex: -1,
+    dataStartRow: -1,
+    tableWidth: 1,
+    populatedRowCount,
+    exclusionReason: reason,
+    exclusionDetail: detail,
+  };
+}
+
 /**
  * Classify a raw sheet grid.
  *
@@ -124,6 +210,12 @@ export function classifySheetStructure(rows) {
     };
   }
 
+  const tableWidth = Math.max(...filledCounts);
+
+  if (tableWidth === 1) {
+    return classifySingleColumnSheet(grid, populatedRows.length);
+  }
+
   const bodyRows = filledCounts.filter((count) => count >= MIN_HEADER_COLUMNS).length;
   if (bodyRows === 0) {
     return {
@@ -137,9 +229,7 @@ export function classifySheetStructure(rows) {
     };
   }
 
-  const tableWidth = Math.max(...filledCounts);
   const candidate = findHeaderCandidate(grid, tableWidth);
-
   if (!candidate) {
     const density = populatedRows.length / totalRows;
     const isSparse = density < KPI_MIN_DENSITY;

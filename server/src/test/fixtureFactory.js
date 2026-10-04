@@ -163,6 +163,20 @@ export async function createHesSourceBuffer() {
 }
 
 /** Registration ledger shaped like the real source workbook. */
+export async function createGenericCommandLogBuffer() {
+  return writeExcelFile([
+    {
+      sheet: 'Jobs',
+      data: [
+        ['Command', 'Status', 'Output', 'Duration (s)'],
+        ['deploy-app', 'Success', 'build 4021', '38'],
+        ['cleanup-cache', 'Success', 'skipped', '1'],
+        ['sync-indices', 'Failed', 'timeout', '12'],
+      ],
+    },
+  ]).toBuffer();
+}
+
 export async function createRegistrationLedgerBuffer() {
   return writeExcelFile([
     {

@@ -195,6 +195,11 @@ export default function VisualizationCard({
               <p className="text-xs text-on-surface-variant">Rendering visual...</p>
             </div>
           </div>
+        ) : result?.error ? (
+          <EmptyState
+            title="Unable to load this visualization."
+            description={result.error}
+          />
         ) : !hasData ? (
           <EmptyState title="Not enough data to visualize" description="Adjust fields or filters, then apply the visual settings." />
         ) : (

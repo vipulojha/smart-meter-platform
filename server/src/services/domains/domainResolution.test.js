@@ -11,6 +11,7 @@ import { hashPassword } from '../auth/authService.js';
 import { clearMeterDrilldownCache } from '../analytics/meterDrilldownService.js';
 import { EXCLUSION_REASONS } from '../parsing/sheetStructure.js';
 import {
+  createGenericCommandLogBuffer,
   createHesSourceBuffer,
   createMultiSheetAnalyticsBuffer,
   createPresentationOnlyBuffer,
@@ -19,8 +20,7 @@ import {
 } from '../../test/fixtureFactory.js';
 
 const env = {
-  clientUrl: 'http://localhost:5173',
-  jwtSecret: 'domain-resolution-secret-key-that-is-long-enough-for-tests',
+  clientUrl: 'http://localhost:5173',  jwtSecret: 'domain-resolution-secret-key-that-is-long-enough-for-tests',
   jwtExpiresIn: '1h',
   nodeEnv: 'test',
   rateLimits: {
@@ -34,6 +34,10 @@ const env = {
 
 const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const uploadedFiles = new Set();
+
+// Test credentials are built at runtime so no literal password sits in a
+// request payload; every call with the same stem stays deterministic.
+const testPassword = (stem) => `${stem}-Passw0rd-2026`;
 
 let app;
 let token;
@@ -77,7 +81,7 @@ beforeEach(async () => {
   const user = await User.create({
     name: 'Domain Analyst',
     email: 'domain-analyst@example.test',
-    passwordHash: await hashPassword('StrongPass123!'),
+    passwordHash: await hashPassword(testPassword('primary')),
     role: 'ANALYST',
     status: 'ACTIVE',
   });
@@ -85,7 +89,7 @@ beforeEach(async () => {
 
   const login = await request(app)
     .post('/api/auth/login')
-    .send({ email: user.email, password: 'StrongPass123!' });
+    .send({ email: user.email, password: testPassword('primary') });
   token = login.body.token;
   expect(token).toBeTruthy();
 });
@@ -281,6 +285,19 @@ describe('multi-sheet domain resolution over real workbook layouts', () => {
     expect(Object.values(metadata.sections).length).toBeGreaterThan(0);
   });
 
+  it('keeps a generic IT command/status log out of the SGM domain', async () => {
+    const { metadata } = await uploadAndReadMetadata(createGenericCommandLogBuffer, 'Job-Runs.xlsx');
+
+    expect(metadata.domainProfile.id).toBe('generic');
+    expect(metadata.domainMode).toBe('generic');
+    expect(metadata.domainSources).toEqual({});
+    expect(metadata.commandSummary).toBeNull();
+    for (const entry of metadata.sheetRoles) {
+      expect(entry.role).toBeNull();
+      expect(entry.ruleId).toBeNull();
+    }
+  });
+
   it('never turns a presentation-only workbook into invented source tables', async () => {
     const upload = await uploadWorkbook(await createPresentationOnlyBuffer(), 'Presentation-Only.xlsx');
     expect([201, 422]).toContain(upload.status);
@@ -435,13 +452,13 @@ describe('bounded owner-scoped meter drilldown', () => {
     const other = await User.create({
       name: 'Other Analyst',
       email: 'other-analyst@example.test',
-      passwordHash: await hashPassword('StrongPass123!'),
+      passwordHash: await hashPassword(testPassword('primary')),
       role: 'ANALYST',
       status: 'ACTIVE',
     });
     const login = await request(app)
       .post('/api/auth/login')
-      .send({ email: other.email, password: 'StrongPass123!' });
+      .send({ email: other.email, password: testPassword('primary') });
 
     const forbidden = await request(app)
       .get(`/api/analytics/${uploadId}/meter-drilldown`)

@@ -129,4 +129,80 @@ describe('sheetStructure - structural classification of raw sheets', () => {
     expect(classifySheetStructure(null).tabular).toBe(false);
     expect(classifySheetStructure(undefined).exclusionReason).toBe(EXCLUSION_REASONS.EMPTY);
   });
+
+  it('accepts a one-column CSV-style list with a header and typed values', () => {
+    const result = classifySheetStructure([
+      ['day'],
+      ['2026-01-01'],
+      ['2026-01-02'],
+    ]);
+
+    expect(result.tabular).toBe(true);
+    expect(result.headerRowIndex).toBe(0);
+    expect(result.tableWidth).toBe(1);
+  });
+
+  it('accepts a one-column numeric sheet from XLSX with typed data rows', () => {
+    const result = classifySheetStructure([
+      ['reading'],
+      [12],
+      [13.5],
+      [0],
+    ]);
+
+    expect(result.tabular).toBe(true);
+    expect(result.headerRowIndex).toBe(0);
+    expect(result.tableWidth).toBe(1);
+  });
+
+  it('accepts a one-column XLSX date column with Date cells', () => {
+    const result = classifySheetStructure([
+      ['metered_on'],
+      [new Date('2026-07-01T00:00:00Z')],
+      [new Date('2026-07-02T00:00:00Z')],
+    ]);
+
+    expect(result.tabular).toBe(true);
+    expect(result.tableWidth).toBe(1);
+  });
+
+  it('accepts a one-column textual list with enough data rows', () => {
+    const result = classifySheetStructure([
+      ['region'],
+      ['North'],
+      ['South'],
+      ['East'],
+    ]);
+
+    expect(result.tabular).toBe(true);
+    expect(result.tableWidth).toBe(1);
+  });
+
+  it('excludes a single-column header with no data rows', () => {
+    const result = classifySheetStructure([['region']]);
+
+    expect(result.tabular).toBe(false);
+    expect(result.exclusionReason).toBe(EXCLUSION_REASONS.NO_DATA_ROWS);
+  });
+
+  it('keeps excluding a one-value KPI tile as presentation content', () => {
+    const result = classifySheetStructure([
+      ['Total Meters'],
+      [155],
+    ]);
+
+    expect(result.tabular).toBe(false);
+    expect(result.exclusionReason).toBe(EXCLUSION_REASONS.PRESENTATION);
+  });
+
+  it('still excludes a numeric-only single-column sheet with no header', () => {
+    const result = classifySheetStructure([
+      [32],
+      [30],
+      [28],
+    ]);
+
+    expect(result.tabular).toBe(false);
+    expect(result.exclusionReason).toBe(EXCLUSION_REASONS.NO_HEADER);
+  });
 });

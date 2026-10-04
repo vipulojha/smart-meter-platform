@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import AnalyticsChunk from '../../models/AnalyticsChunk.js';
 import AnalyticsSheet from '../../models/AnalyticsSheet.js';
 import ParsedDataset from '../../models/ParsedDataset.js';
@@ -451,11 +451,23 @@ export function buildRecommendations(sheet) {
   const addedSignatures = new Set();
 
   const add = (visual) => {
-    const sig = `${visual.type}:${visual.xField || ''}:${visual.yField || ''}:${visual.aggregation || ''}:${visual.section || ''}`;
+    // Signature doubles as the deterministic visual id (same convention as the
+    // SGM path): regenerating recommendations for the same dataset must yield
+    // the same ids so persisted workspaces can deduplicate.
+    const sig = [
+      visual.type,
+      visual.section,
+      visual.title || '',
+      visual.xField || '',
+      visual.yField || '',
+      visual.legendField || '',
+      visual.sizeField || '',
+      visual.aggregation || '',
+    ].join('|');
     if (addedSignatures.has(sig)) return;
     addedSignatures.add(sig);
     visuals.push({
-      id: randomUUID(),
+      id: `gen-${createHash('sha1').update(sig).digest('hex').slice(0, 16)}`,
       filters: [],
       sort: visual.sort || 'metricDesc',
       topN: visual.topN || 10,
@@ -712,14 +724,40 @@ function matchesFilters(row, filters) {
     const left = comparable(raw);
     const right = comparable(filter.value);
     const rightTo = comparable(filter.valueTo);
-    if (filter.operator === 'equals') return String(raw ?? '').toLowerCase() === String(filter.value ?? '').toLowerCase();
-    if (filter.operator === 'contains') return String(raw ?? '').toLowerCase().includes(String(filter.value ?? '').toLowerCase());
-    if (filter.operator === 'in') return String(filter.value ?? '').split(',').map((value) => value.trim().toLowerCase()).includes(String(raw ?? '').toLowerCase());
+    if (filter.operator === 'equals') return matchesEquals(raw, filter.value);
+    if (filter.operator === 'contains') return filterText(raw).toLowerCase().includes(String(filter.value ?? '').toLowerCase());
+    if (filter.operator === 'in') return String(filter.value ?? '').split(',').map((value) => value.trim().toLowerCase()).includes(filterText(raw).toLowerCase());
     if (filter.operator === 'greaterThan' || filter.operator === 'after') return left > right;
     if (filter.operator === 'lessThan' || filter.operator === 'before') return left < right;
     if (filter.operator === 'between') return left >= right && left <= rightTo;
     return true;
   });
+}
+
+const DATE_PREFIX_PATTERN = /^\d{4}-\d{2}-\d{2}/;
+
+// Datetime cells (Date objects or ISO strings with a time part) must still
+// match an `equals` filter given as a plain calendar day; exact string
+// equality alone silently drops every row for XLSX date columns.
+function matchesEquals(raw, filterValue) {
+  const want = String(filterValue ?? '').trim();
+  if (raw instanceof Date) {
+    const localDay = `${raw.getFullYear()}-${String(raw.getMonth() + 1).padStart(2, '0')}-${String(raw.getDate()).padStart(2, '0')}`;
+    return localDay === want.slice(0, 10).toLowerCase();
+  }
+  const text = String(raw ?? '');
+  if (text.toLowerCase() === want.toLowerCase()) return true;
+  if (DATE_PREFIX_PATTERN.test(text) && DATE_PREFIX_PATTERN.test(want)) {
+    return text.slice(0, 10) === want.slice(0, 10);
+  }
+  return false;
+}
+
+function filterText(value) {
+  if (value instanceof Date) {
+    return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`;
+  }
+  return String(value ?? '');
 }
 
 function comparable(value) {

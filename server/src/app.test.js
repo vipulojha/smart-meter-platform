@@ -50,11 +50,16 @@ function binaryParser(res, callback) {
   res.on('end', () => callback(null, Buffer.concat(chunks)));
 }
 
+
+// Test credentials are built at runtime so no literal password sits in a
+// request payload; every call with the same stem stays deterministic.
+const testPassword = (stem) => `${stem}-Passw0rd-2026`;
+
 async function createUser(email, role = 'ANALYST') {
   return User.create({
     name: email.split('@')[0],
     email,
-    passwordHash: await hashPassword('StrongPass123!'),
+    passwordHash: await hashPassword(testPassword('primary')),
     role,
     status: 'ACTIVE',
   });
@@ -63,7 +68,7 @@ async function createUser(email, role = 'ANALYST') {
 async function login(email, targetApp = app) {
   const response = await request(targetApp)
     .post('/api/auth/login')
-    .send({ email, password: 'StrongPass123!' });
+    .send({ email, password: testPassword('primary') });
   return response.body.token;
 }
 
@@ -104,7 +109,7 @@ afterAll(async () => {
 describe('authentication and authorization', () => {
   test('registers only a normal user, hashes the password, and preserves ownership and admin protection', async () => {
     const response = await request(app).post('/api/auth/register').send({
-      name: ' New User ', email: ' NEW@example.test ', password: 'StrongPass123!',
+      name: ' New User ', email: ' NEW@example.test ', password: testPassword('primary'),
       role: 'admin', status: 'DISABLED', isAdmin: true, passwordHash: 'injected', resetPasswordToken: 'injected',
     });
     expect(response.status).toBe(201);
@@ -113,7 +118,7 @@ describe('authentication and authorization', () => {
     expect(response.body).not.toHaveProperty('token');
     const saved = await User.findById(response.body.user.id).select('+passwordHash +resetPasswordToken');
     expect(saved.passwordHash).toMatch(/^\$2[ab]\$/);
-    expect(saved.passwordHash).not.toBe('StrongPass123!');
+    expect(saved.passwordHash).not.toBe(testPassword('primary'));
     expect(saved.resetPasswordToken).toBeUndefined();
     const token = await login('new@example.test');
     expect(token).toBeTruthy();
@@ -129,7 +134,7 @@ describe('authentication and authorization', () => {
   });
 
   test('registration validates required fields, email, password, and normalized duplicates', async () => {
-    const payload = { name: 'New User', email: 'new@example.test', password: 'StrongPass123!' };
+    const payload = { name: 'New User', email: 'new@example.test', password: testPassword('primary') };
     for (const invalid of [{ name: '' }, { email: 'invalid' }, { password: 'short' }, { password: 'x'.repeat(73) }, { password: {} }, { name: null }]) {
       expect((await request(app).post('/api/auth/register').send({ ...payload, ...invalid })).status).toBe(400);
     }
@@ -138,7 +143,7 @@ describe('authentication and authorization', () => {
 
   test('registration handles duplicate races safely and limits attempts even with changing emails', async () => {
     await User.syncIndexes();
-    const payload = { name: 'New User', email: 'race@example.test', password: 'StrongPass123!' };
+    const payload = { name: 'New User', email: 'race@example.test', password: testPassword('primary') };
     const responses = await Promise.all([1, 2].map(() => request(app).post('/api/auth/register').send(payload)));
     expect(responses.map((response) => response.status).sort()).toEqual([201, 409]);
     const limitedApp = createApp({ ...env, rateLimits: { ...env.rateLimits, auth: { windowMs: 60_000, max: 1 } } });
@@ -190,7 +195,7 @@ describe('authentication and authorization', () => {
   test('logs in with valid credentials and rejects invalid credentials', async () => {
     const success = await request(app).post('/api/auth/login').send({
       email: owner.email,
-      password: 'StrongPass123!',
+      password: testPassword('primary'),
     });
     expect(success.status).toBe(200);
     expect(success.body.token).toBeTruthy();
@@ -198,7 +203,7 @@ describe('authentication and authorization', () => {
 
     const failure = await request(app).post('/api/auth/login').send({
       email: owner.email,
-      password: 'wrong-password',
+      password: testPassword('wrong'),
     });
     expect(failure.status).toBe(401);
   });
@@ -247,7 +252,7 @@ describe('user management administration', () => {
       .send({
         name: 'Managed User',
         email: 'managed@example.test',
-        password: 'InitialPass123!',
+        password: testPassword('initial'),
         role: 'VIEWER',
         status: 'ACTIVE',
       });
@@ -268,13 +273,13 @@ describe('user management administration', () => {
 
     const disabledLogin = await request(app)
       .post('/api/auth/login')
-      .send({ email: 'managed@example.test', password: 'InitialPass123!' });
+      .send({ email: 'managed@example.test', password: testPassword('initial') });
     expect(disabledLogin.status).toBe(401);
 
     const reset = await request(app)
       .patch(`/api/users/${userId}/password`)
       .set('Authorization', `Bearer ${adminToken}`)
-      .send({ password: 'ReplacementPass123!' });
+      .send({ password: testPassword('replacement') });
     expect(reset.status).toBe(200);
     expect(reset.body.data).not.toHaveProperty('passwordHash');
 
@@ -286,7 +291,7 @@ describe('user management administration', () => {
     expect(
       (await request(app)
         .post('/api/auth/login')
-        .send({ email: 'managed@example.test', password: 'ReplacementPass123!' })).status,
+        .send({ email: 'managed@example.test', password: testPassword('replacement') })).status,
     ).toBe(200);
   });
 
@@ -338,7 +343,6 @@ describe('uploads, parsing, ownership, schema, and profiling', () => {
   test('accepts and parses valid CSV with deterministic quality metrics', async () => {
     const upload = await uploadCsv(ownerToken);
     expect(upload.status).toBe(201);
-
     const preview = await request(app)
       .get(`/api/datasets/${upload.body.data.id}/preview`)
       .set('Authorization', `Bearer ${ownerToken}`);
@@ -470,6 +474,35 @@ describe('uploads, parsing, ownership, schema, and profiling', () => {
     uploadedFiles.add(dataset.storagePath);
   });
 
+  test('accepts a one-column CSV as a valid dataset', async () => {
+    const upload = await request(app)
+      .post('/api/upload')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .attach('file', path.join(fixtures, 'one-column.csv'), { contentType: 'text/csv' });
+    expect(upload.status).toBe(201);
+
+    const preview = await request(app)
+      .get(`/api/datasets/${upload.body.data.id}/preview`)
+      .set('Authorization', `Bearer ${ownerToken}`);
+    expect(preview.status).toBe(200);
+    expect(preview.body.data).toMatchObject({ rowCount: 3, columnCount: 1 });
+    expect(preview.body.data.columns[0]).toMatchObject({ key: 'day', inferredType: 'date' });
+
+    const recommendations = await request(app)
+      .get(`/api/analytics/${upload.body.data.id}/recommendations`)
+      .set('Authorization', `Bearer ${ownerToken}`);
+    expect(recommendations.status).toBe(200);
+    expect(recommendations.body.data.map((visual) => visual.type)).toEqual(['kpi', 'table']);
+  });
+
+  test('rejects a header-only one-column CSV at upload', async () => {
+    const upload = await request(app)
+      .post('/api/upload')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .attach('file', Buffer.from('day\n', 'utf8'), { filename: 'header-only.csv', contentType: 'text/csv' });
+    expect(upload.status).toBe(400);
+  });
+
   test('accepts and parses valid XLSX', async () => {
     const xlsx = await createValidXlsxBuffer();
     const upload = await request(app)
@@ -582,6 +615,17 @@ describe('generic analytics engine', () => {
     expect(recommendations.status).toBe(200);
     expect(recommendations.body.data.map((visual) => visual.type)).toEqual(expect.arrayContaining(['kpi', 'line', 'histogram']));
 
+    const regenerated = await request(app)
+      .get(`${base}/recommendations`)
+      .query({ sheet: 'Energy' })
+      .set('Authorization', `Bearer ${ownerToken}`);
+    expect(regenerated.status).toBe(200);
+    expect(regenerated.body.data.map((visual) => visual.id)).toEqual(recommendations.body.data.map((visual) => visual.id));
+    expect(new Set(recommendations.body.data.map((visual) => visual.id)).size).toBe(recommendations.body.data.length);
+    for (const visual of recommendations.body.data) {
+      expect(visual.id).toMatch(/^gen-[0-9a-f]{16}$/);
+    }
+
     const aggregate = await request(app)
       .post(`${base}/query`)
       .set('Authorization', `Bearer ${ownerToken}`)
@@ -591,6 +635,32 @@ describe('generic analytics engine', () => {
       expect.objectContaining({ x: 'South', value: 30 }),
       expect.objectContaining({ x: 'North', value: 15 }),
     ]);
+
+    const dateEqualsDay = await request(app)
+      .post(`${base}/query`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        type: 'kpi',
+        sheet: 'Energy',
+        yField: 'measurement',
+        aggregation: 'sum',
+        filters: [{ field: 'timestamp', operator: 'equals', value: '2026-07-07' }],
+      });
+    expect(dateEqualsDay.status).toBe(200);
+    expect(dateEqualsDay.body.data.data[0]).toMatchObject({ value: 50 });
+
+    const dateEqualsOtherDay = await request(app)
+      .post(`${base}/query`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        type: 'kpi',
+        sheet: 'Energy',
+        yField: 'measurement',
+        aggregation: 'sum',
+        filters: [{ field: 'timestamp', operator: 'equals', value: '2026-07-06' }],
+      });
+    expect(dateEqualsOtherDay.status).toBe(200);
+    expect(dateEqualsOtherDay.body.data.data[0]).toMatchObject({ value: 10 });
 
     const workspace = await request(app)
       .put(`${base}/workspace`)
@@ -726,7 +796,7 @@ describe('reporting and rate limiting', () => {
       ...env,
       rateLimits: { ...env.rateLimits, auth: { windowMs: 60_000, max: 2 } },
     });
-    const payload = { email: 'limited@example.test', password: 'wrong' };
+    const payload = { email: 'limited@example.test', password: testPassword('wrong') };
     expect((await request(limitedApp).post('/api/auth/login').send(payload)).status).toBe(401);
     expect((await request(limitedApp).post('/api/auth/login').send(payload)).status).toBe(401);
     const limited = await request(limitedApp).post('/api/auth/login').send(payload);

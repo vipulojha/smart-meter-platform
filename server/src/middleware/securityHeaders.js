@@ -2,13 +2,14 @@ import { URL } from 'node:url';
 import helmet from 'helmet';
 
 export function createSecurityHeadersMiddleware(env) {
-  const clientOrigin = new URL(env.clientUrl).origin;
+  const clientOrigins = [...new Set((env.clientUrls ?? [env.clientUrl])
+    .map((value) => new URL(value).origin))];
   const helmetMiddleware = helmet({
     contentSecurityPolicy: {
       useDefaults: true,
       directives: {
         'default-src': ["'self'"],
-        'connect-src': ["'self'", clientOrigin],
+        'connect-src': ["'self'", ...clientOrigins],
         'img-src': ["'self'", 'data:'],
         'script-src': ["'self'"],
         'style-src': ["'self'", "'unsafe-inline'"],
