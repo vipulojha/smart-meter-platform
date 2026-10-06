@@ -5,7 +5,8 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import GeneratedDashboardPage from '../pages/GeneratedDashboardPage';
 
-const mocks = vi.hoisted(() => ({ uploads: vi.fn(), metadata: vi.fn(), workspace: vi.fn(), recommend: vi.fn(), save: vi.fn(), query: vi.fn(), drilldown: vi.fn() }));
+const mocks = vi.hoisted(() => ({ uploads: vi.fn(), metadata: vi.fn(), workspace: vi.fn(), recommend: vi.fn(), save: vi.fn(), query: vi.fn(), drilldown: vi.fn(), download: vi.fn() }));
+vi.mock('../services/reportService', () => ({ downloadReport: mocks.download }));
 vi.mock('../services/uploadService', () => ({ fetchUploads: mocks.uploads }));
 vi.mock('../services/analyticsService', () => ({
   fetchAnalyticsMetadata: mocks.metadata, fetchAnalyticsWorkspace: mocks.workspace,
@@ -14,6 +15,7 @@ vi.mock('../services/analyticsService', () => ({
 }));
 vi.mock('../components/analytics/VisualizationCard', () => ({ default: ({ visual }) => <div>{visual.title}</div> }));
 beforeEach(() => {
+  mocks.download.mockResolvedValue('dashboard-export.pdf');
   mocks.uploads.mockResolvedValue([{ id: 'dataset-1', originalName: 'QA.xlsx', status: 'UPLOADED' }]);
   mocks.metadata.mockResolvedValue({ defaultSheet: 'First', sheets: [{ sheetName: 'First', fields: [] }, { sheetName: 'Second', fields: [] }] });
   mocks.workspace.mockImplementation(async (_id, sheet) => ({ visuals: [{ id: sheet, type: 'kpi', title: `${sheet} records` }] }));
@@ -178,14 +180,19 @@ test('curates generic datasets to a concise visual set and supports expanding to
   expect(screen.queryByText('Amount by Segment')).toBeNull();
   expect(screen.queryByText('Discount distribution')).toBeNull();
 
+  fireEvent.click(screen.getByRole('button', { name: 'PDF' }));
+  await waitFor(() => expect(mocks.download).toHaveBeenCalledWith('analytics', 'dataset-1', 'pdf', expect.objectContaining({ sheet: 'Sales', viewMode: 'curated' })));
+  await screen.findByText(/dashboard exported as dashboard-export.pdf/);
+
   // Switching to All Visuals reveals all generated visuals
   fireEvent.click(screen.getByRole('button', { name: /All Visuals/i }));
   await screen.findByText('Amount by Segment');
   expect(screen.getByText('Discount distribution')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'XLSX' }));
+  await waitFor(() => expect(mocks.download).toHaveBeenCalledWith('analytics', 'dataset-1', 'xlsx', expect.objectContaining({ sheet: 'Sales', viewMode: 'all' })));
 
   // Clean, neutral section labels without SGM leakage
   expect(screen.queryByText('SOV Stuck')).toBeNull();
   expect(screen.queryByText('Health & Telemetry')).toBeNull();
   expect(screen.queryByText('Observed Meter Exceptions & Attention')).toBeNull();
 });
-

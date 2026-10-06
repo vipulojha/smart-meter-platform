@@ -37,11 +37,12 @@ export async function fetchReportData(reportTypeId, uploadId, { rightUploadId, i
   return response.data.data;
 }
 
-export async function downloadReport(reportTypeId, uploadId, format, { rightUploadId, includeVisuals, sheet } = {}) {
+export async function downloadReport(reportTypeId, uploadId, format, { rightUploadId, includeVisuals, sheet, viewMode } = {}) {
   const params = {
     ...(rightUploadId ? { rightUploadId } : {}),
     ...(includeVisuals ? { includeVisuals: true } : {}),
     ...(sheet ? { sheet } : {}),
+    ...(viewMode ? { viewMode } : {}),
   };
   const endpoint = (format === 'summary-csv' || format === 'summary/csv')
     ? `/api/reports/${uploadId}/${reportTypeId}/summary/csv`

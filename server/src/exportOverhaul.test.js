@@ -2,6 +2,8 @@
 import fs from 'node:fs/promises';
 import { Buffer } from 'node:buffer';
 import zlib from 'node:zlib';
+import path from 'node:path';
+import { fileURLToPath, URL } from 'node:url';
 import request from 'supertest';
 import readXlsxFile from 'read-excel-file/node';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
@@ -11,6 +13,9 @@ import Dataset from './models/Dataset.js';
 import User from './models/User.js';
 import { hashPassword } from './services/auth/authService.js';
 import { createMultiSheetAnalyticsBuffer, createSgmTelemetryBuffer } from './test/fixtureFactory.js';
+import { generateReport } from './services/reporting/reportGenerationService.js';
+import { createReportPdf } from './services/reporting/reportPdfService.js';
+import { createReportXlsx } from './services/reporting/reportExportService.js';
 
 const env = {
   clientUrl: 'http://localhost:5173',
@@ -158,7 +163,8 @@ describe('Export Overhaul — Real Visual Reports', () => {
       // Verify visual report headers and sections
       expect(normalized).toContain('analyticaldashboard');
       expect(normalized).toContain('multi-sheet-test.xlsx');
-      expect(normalized).toContain('consumption&usageanalysis');
+      expect(normalized).toContain('trends&chronology');
+      expect(normalized).not.toContain('fleet');
 
       // Verify no raw internal metadata strings as primary output
       expect(pdfText).not.toContain('Returned Row:');
@@ -441,4 +447,46 @@ describe('Export Overhaul — Real Visual Reports', () => {
       expect(summaryCsvRes.body.error?.code).toBe('FORBIDDEN');
     });
   });
+});
+
+// Opt-in real-file proof: does not require the user's private workbook in CI.
+describe.skipIf(!process.env.EXPORT_VERIFY_DIR)('Real export presentation verification', () => {
+  async function uploadAndExport(buffer, name, stem) {
+    const upload = await request(app).post('/api/upload')
+      .set('Authorization', `Bearer ${tokenA}`).attach('file', buffer, { filename: name });
+    expect(upload.status).toBe(201);
+    if (upload.body.data?.storagePath) uploadedFiles.add(upload.body.data.storagePath);
+    const data = await generateReport({ reportTypeId: 'analytics', uploadId: upload.body.data.id, userId: userA.id, role: userA.role, viewMode: 'curated' });
+    const directory = path.resolve(process.env.EXPORT_VERIFY_DIR);
+    await fs.mkdir(directory, { recursive: true });
+    await fs.writeFile(path.join(directory, `${stem}.pdf`), await createReportPdf(data));
+    await fs.writeFile(path.join(directory, `${stem}.xlsx`), await createReportXlsx(data));
+    // Only report metadata needed for proof; no authentication values are persisted.
+    await fs.writeFile(path.join(directory, `${stem}-metadata.json`), JSON.stringify({ dataset: data.report.dataset, presentation: data.report.presentation, operationalSummary: data.report.operationalSummary }, null, 2));
+    return data;
+  }
+
+  test('real SGM workbook retains the verified observed population and values', async () => {
+    const workbook = fileURLToPath(new URL('../../SGM Data-6-14 Jul 2026.xlsx', import.meta.url));
+    const data = await uploadAndExport(await fs.readFile(workbook), 'SGM Data-6-14 Jul 2026.xlsx', 'sgm');
+    expect(data.report.dataset.rowCount).toBe(26402);
+    expect(data.report.operationalSummary).toMatchObject({ observedMeters: 155, activeReportingMeters: 144, activeReportingPercentage: 92.9, reportingDate: '2026-07-14', lowBatteryCount: 47, lowBalanceCount: 18, eBalanceCount: 64, sovStuckCount: 2, tamperAlertMetersCount: 38 });
+    expect(data.report.presentation.kpis.slice(0, 7).map((k) => k.value)).toEqual([155, 144, 47, 18, 64, 2, 38]);
+    expect(data.report.presentation.takeaway).toBe(data.report.operationalSummary.takeaways.overview);
+  }, 120000);
+
+  const fixtures = [
+    ['sales', 'Date,Region,Product,Revenue,Orders\n2026-07-01,North,Widget,120,3\n2026-07-02,South,Service,150,5\n2026-07-03,North,Widget,220,6\n2026-07-04,West,Service,80,2\n2026-07-05,South,Widget,170,4\n2026-07-06,West,Widget,210,5\n2026-07-07,North,Service,100,3\n2026-07-08,South,Service,300,7\n2026-07-09,West,Widget,260,6\n2026-07-10,North,Widget,190,4\n2026-07-11,South,Service,330,8\n'],
+    ['date-numeric', 'Date,Measurement\n2026-07-01,10\n2026-07-02,20\n2026-07-03,15\n'],
+    ['categorical', 'Category,Status\nAlpha,Active\nBeta,Pending\nAlpha,Active\n'],
+    ['small', 'Item,Count\nA,1\nB,2\n'],
+    ['no-date', 'Region,Value\nNorth,10\nSouth,20\nWest,30\n'],
+    ['one-column', 'Value\nalpha\nbeta\ngamma\n'],
+  ];
+  test.each(fixtures)('%s ingest/export stays generic', async (name, csv) => {
+    const data = await uploadAndExport(Buffer.from(csv), `${name}.csv`, name);
+    expect(data.report.operationalSummary).toBeNull();
+    expect(JSON.stringify(data.report.presentation)).not.toMatch(/HES|SOV|RSSI|Observed Meters|Low Battery|Installed Fleet/);
+    expect(data.report.presentation.sections.every((s) => s.visuals.length > 0)).toBe(true);
+  }, 60000);
 });

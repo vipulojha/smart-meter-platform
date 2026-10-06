@@ -220,7 +220,7 @@ export default function GeneratedDashboardPage() {
     setErrorMessage('');
     setSuccessMessage('');
     try {
-      const filename = await downloadReport('analytics', uploadId, format, { includeVisuals: true, sheet: sheetName });
+      const filename = await downloadReport('analytics', uploadId, format, { includeVisuals: true, sheet: sheetName, viewMode });
       setSuccessMessage(`${format.toUpperCase()} dashboard exported as ${filename}.`);
     } catch (error) {
       setErrorMessage(getApiErrorMessage(error, `Failed to export ${format.toUpperCase()}`));

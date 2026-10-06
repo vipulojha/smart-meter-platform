@@ -34,6 +34,7 @@ export function createReportController() {
           rightUploadId: req.query.rightUploadId || req.params.uploadId,
           includeVisuals: req.query.includeVisuals === 'true',
           sheetName: req.query.sheet || req.query.sheetName,
+          viewMode: req.query.viewMode,
           userId: req.user.id,
           role: req.user.role,
         });
@@ -109,6 +110,7 @@ export function createReportController() {
           rightUploadId: req.query.rightUploadId || req.params.uploadId,
           includeVisuals: req.query.includeVisuals === 'true',
           sheetName: req.query.sheet || req.query.sheetName,
+          viewMode: req.query.viewMode,
           userId: req.user.id,
           role: req.user.role,
         });
@@ -181,6 +183,7 @@ export function createReportController() {
           rightUploadId: req.query.rightUploadId || req.params.uploadId,
           includeVisuals: req.query.includeVisuals === 'true',
           sheetName: req.query.sheet || req.query.sheetName,
+          viewMode: req.query.viewMode,
           userId: req.user.id,
           role: req.user.role,
         });

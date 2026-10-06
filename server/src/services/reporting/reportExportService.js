@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import Papa from 'papaparse';
 import writeExcelFile from 'write-excel-file/node';
+import { buildExportPresentation } from './exportPresentation.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -88,38 +89,30 @@ export function createSummaryCsv(reportData) {
 
 export async function createReportXlsx(reportData) {
   if (reportData.header?.reportType === 'analytics') {
+    const tempId = `xlsx-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const inPath = path.join(os.tmpdir(), `${tempId}.json`);
+    const outPath = path.join(os.tmpdir(), `${tempId}.xlsx`);
     try {
-      const tempId = `xlsx-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-      const inPath = path.join(os.tmpdir(), `${tempId}.json`);
-      const outPath = path.join(os.tmpdir(), `${tempId}.xlsx`);
-
-      fs.writeFileSync(inPath, JSON.stringify(reportData), 'utf-8');
+      const report = reportData.report;
+      fs.writeFileSync(inPath, JSON.stringify({ ...reportData, report: { ...report, presentation: report.presentation || buildExportPresentation(report) } }), 'utf-8');
 
       const pyCommands = ['py', 'python', 'python3'];
-      let executed = false;
-
       for (const cmd of pyCommands) {
         try {
           execFileSync(cmd, [EXPORTER_PY, inPath, outPath], { stdio: 'pipe', timeout: 30000 });
           if (fs.existsSync(outPath) && fs.statSync(outPath).size > 1000) {
-            executed = true;
-            break;
+            return fs.readFileSync(outPath);
           }
         } catch {
           // try next command
         }
       }
 
-      if (executed && fs.existsSync(outPath)) {
-        const buffer = fs.readFileSync(outPath);
-        try { fs.unlinkSync(inPath); } catch { /* ignore */ }
-        try { fs.unlinkSync(outPath); } catch { /* ignore */ }
-        return buffer;
+      throw new Error('Dashboard XLSX generation failed. A working Python installation with openpyxl is required.');
+    } finally {
+      for (const file of [inPath, outPath]) {
+        try { fs.unlinkSync(file); } catch { /* best-effort temporary-file cleanup */ }
       }
-      try { fs.unlinkSync(inPath); } catch { /* ignore */ }
-      try { if (fs.existsSync(outPath)) fs.unlinkSync(outPath); } catch { /* ignore */ }
-    } catch {
-      // Graceful fallback to write-excel-file below
     }
   }
 

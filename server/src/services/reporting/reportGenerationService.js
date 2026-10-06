@@ -5,13 +5,14 @@ import { compareDatasetSchemas } from '../datasets/datasetComparisonService.js';
 import { getReportType } from './reportTypes.js';
 import { getAnalyticsMetadata, queryAnalytics, recommendVisuals } from '../analytics/analyticsEngineService.js';
 import { getWorkspace } from '../analytics/analyticsWorkspaceService.js';
+import { buildExportPresentation } from './exportPresentation.js';
 
 const MAX_SCHEMA_CHANGE_ROWS = 50;
 const MAX_QUALITY_ISSUES = 20;
 const MAX_COLUMN_ROWS = 100;
 const DASHBOARD_RECENT_LIMIT = 10;
 
-export async function generateReport({ reportTypeId, uploadId, rightUploadId, includeVisuals = false, sheetName, userId, role }) {
+export async function generateReport({ reportTypeId, uploadId, rightUploadId, includeVisuals = false, sheetName, viewMode, userId, role }) {
   const reportType = getReportType(reportTypeId);
   const header = buildReportHeader(reportType);
 
@@ -34,13 +35,13 @@ export async function generateReport({ reportTypeId, uploadId, rightUploadId, in
     case 'dashboard':
       return buildDashboardSummaryReport(header, uploadId, includeVisuals, { userId, role });
     case 'analytics':
-      return buildAnalyticsReport(header, uploadId, { userId, role }, sheetName);
+      return buildAnalyticsReport(header, uploadId, { userId, role }, sheetName, viewMode);
     default:
       throw createHttpError(400, `Unsupported report type "${reportType.id}".`);
   }
 }
 
-async function buildAnalyticsReport(header, uploadId, access, requestedSheet) {
+async function buildAnalyticsReport(header, uploadId, access, requestedSheet, viewMode) {
   const [metadata, profile] = await Promise.all([
     getAnalyticsMetadata(uploadId, access),
     getDatasetProfile(uploadId, access),
@@ -56,10 +57,15 @@ async function buildAnalyticsReport(header, uploadId, access, requestedSheet) {
     visualDefs = await recommendVisuals(uploadId, targetSheetName, access);
   }
 
-  const visuals = await Promise.all(visualDefs.map(async (definition) => ({
-    definition,
-    result: await queryAnalytics(uploadId, { ...definition, sheet: targetSheetName }, access),
-  })));
+  const visuals = await Promise.all(visualDefs.map(async (definition) => {
+    try {
+      return { definition, result: await queryAnalytics(uploadId, { ...definition, sheet: targetSheetName }, access) };
+    } catch (error) {
+      // Dataset authorization was verified above. Never hide an access failure.
+      if (error.statusCode === 401 || error.statusCode === 403 || error.statusCode === 404) throw error;
+      return { definition, result: { data: [], error: 'Visual unavailable' } };
+    }
+  }));
 
   let dateRange = null;
   const temporalField = currentSheet.fields?.find((f) => f.classification === 'datetime');
@@ -71,7 +77,7 @@ async function buildAnalyticsReport(header, uploadId, access, requestedSheet) {
 
   const qualityScore = metadata.profile?.qualityScore ?? profile.profile?.dataset?.overallQualityScore ?? null;
 
-  return {
+  const reportData = {
     header,
     report: {
       dataset: {
@@ -84,10 +90,18 @@ async function buildAnalyticsReport(header, uploadId, access, requestedSheet) {
       qualityScore,
       profile: metadata.profile,
       domainMode: metadata.domainMode || 'generic',
+      domainProfile: metadata.domainProfile,
+      hasTemporal: Boolean(temporalField),
+      hesSummary: metadata.hesSummary,
+      commandSummary: metadata.commandSummary,
+      registrationSummary: metadata.registrationSummary,
+      viewMode: viewMode === 'curated' ? 'curated' : 'all',
       operationalSummary: metadata.operationalSummary || null,
       visuals,
     },
   };
+  reportData.report.presentation = buildExportPresentation(reportData.report);
+  return reportData;
 }
 
 function buildReportHeader(reportType) {
