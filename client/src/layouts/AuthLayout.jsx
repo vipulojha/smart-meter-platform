@@ -20,7 +20,7 @@ export default function AuthLayout() {
         </div>
         <Outlet />
         <footer className="text-center text-xs text-on-surface-variant/70">
-          Precision Slate • Enterprise Meter Analytics & Operations
+          Understand your data with interactive analytics.
         </footer>
       </div>
     </main>
