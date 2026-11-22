@@ -1,5 +1,4 @@
 import mongoose from 'mongoose';
-import { MongoMemoryServer } from 'mongodb-memory-server';
 import { logger } from '../utils/logger.js';
 
 const DEFAULT_CONNECT_OPTIONS = {
@@ -110,8 +109,17 @@ export async function startInMemoryDatabase() {
     return { connection: mongoose.connection, memoryServer };
   }
 
+  // mongodb-memory-server is a devDependency: load it only when memory mode is
+  // explicitly selected, so a production install never needs to resolve it.
+  const { MongoMemoryServer } = await import('mongodb-memory-server');
   memoryServer = await MongoMemoryServer.create();
-  await mongoose.connect(memoryServer.getUri(), DEFAULT_CONNECT_OPTIONS);
+  // The in-memory mongod is alive but can miss the production fail-fast
+  // 5s selection window when the full suite runs several mongods in
+  // parallel; authenticate swallows those blips as 401s.
+  await mongoose.connect(memoryServer.getUri(), {
+    ...DEFAULT_CONNECT_OPTIONS,
+    serverSelectionTimeoutMS: 20_000,
+  });
 
   return { connection: mongoose.connection, memoryServer };
 }

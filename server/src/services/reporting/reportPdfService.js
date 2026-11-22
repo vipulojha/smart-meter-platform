@@ -1,6 +1,7 @@
 import { Buffer } from 'buffer';
 import PDFDocument from 'pdfkit';
 import { buildExportPresentation } from './exportPresentation.js';
+import { formatNumberForDisplay, isFiniteNumber } from './numberFormatPolicy.js';
 
 const COLORS = {
   primary: '#004ac6',
@@ -47,7 +48,11 @@ export function createReportPdf(reportData) {
 export function getPdfFilename(reportData) {
   const reportType = sanitizeFilePart(reportData.header.reportType || 'report');
   const datasetName = sanitizeFilePart(
-    reportData.report.dataset?.originalName || reportData.report.leftUpload?.originalName || 'dashboard-summary',
+    reportData.report.dataset?.originalName ||
+    reportData.report.leftUpload?.originalName ||
+    (reportData.header.reportType === 'reconciliation' ? reportData.report.title : undefined) ||
+    (reportData.header.reportType === 'multi-source' ? reportData.report.title : undefined) ||
+    'dashboard-summary',
   );
   return `${reportType}-${datasetName}.pdf`;
 }
@@ -75,6 +80,12 @@ function renderReport(doc, reportData) {
       break;
     case 'dashboard':
       renderDashboardReport(doc, reportData.report);
+      break;
+    case 'reconciliation':
+      renderReconciliationReport(doc, reportData.report);
+      break;
+    case 'multi-source':
+      renderMultiSourceReport(doc, reportData.report);
       break;
     default:
       renderKeyValueSection(doc, 'Report Data', flattenObject(reportData.report));
@@ -931,22 +942,243 @@ function renderDashboardReport(doc, report) {
     Sheet: report.sheetName || 'N/A',
   });
   renderKeyValueSection(doc, 'Dashboard KPIs', {
-    'Total Datasets': formatNumber(report.kpis.totalDatasets),
-    'Parsed Datasets': formatNumber(report.kpis.parsedDatasets),
-    'Failed Uploads': formatNumber(report.kpis.failedUploads),
-    'Total Rows': formatNumber(report.kpis.totalRows),
-    'Total Columns': formatNumber(report.kpis.totalColumns),
-    'Total Volume': report.kpis.totalVolumeLabel,
-    'Average Quality': `${report.kpis.averageQualityScore}%`,
-    'Average Completeness': `${report.kpis.averageCompleteness}%`,
+    'Total Datasets': formatCount(report.kpis.totalDatasets),
+    'Stored Successfully': formatCount(report.kpis.storedDatasets),
+    'Datasets Profiled': formatCount(report.kpis.parsedDatasets),
+    'Datasets Not Profiled': formatCount(report.kpis.datasetsNotProfiled),
+    'Failed Uploads': formatCount(report.kpis.failedUploads),
+    'Total Rows': formatCount(report.kpis.totalRows),
+    'Total Columns': formatCount(report.kpis.totalColumns),
+    'Total Volume': report.kpis.totalVolumeLabel || 'N/A',
+    'Average Quality': formatPercent(report.kpis.averageQualityScore),
+    'Average Completeness': formatPercent(report.kpis.averageCompleteness),
   });
 
-  renderTable(doc, 'Recent Dataset KPIs', ['Dataset', 'Rows', 'Columns', 'Quality'], report.recentDatasets.map((dataset) => [
+  renderKeyValueSection(doc, 'Dashboard Populations', {
+    'Dataset counts and volume': report.population?.scope?.label || 'N/A',
+    'Rows, columns and quality': report.population?.window?.label || 'N/A',
+    'Datasets in the window': formatCount(report.population?.window?.size),
+    'Could not be included': formatCount(report.population?.window?.notProfiled),
+  });
+
+  if (report.warnings?.length) {
+    renderKeyValueSection(doc, 'Warnings', Object.fromEntries(
+      report.warnings.map((warning, index) => [`${index + 1}. ${warning.code}`, warning.message]),
+    ));
+  }
+
+  renderTable(doc, 'Recent Dataset KPIs', ['Dataset', 'Status', 'Rows', 'Columns', 'Quality'], (report.recentDatasets || []).map((dataset) => [
     dataset.originalName,
-    formatNumber(dataset.rowCount),
-    formatNumber(dataset.columnCount),
-    `${dataset.overallQualityScore}%`,
+    dataset.statusReason ? `${dataset.status} (${dataset.statusReason})` : dataset.status,
+    formatCount(dataset.rowCount),
+    formatCount(dataset.columnCount),
+    formatPercent(dataset.overallQualityScore),
   ]));
+}
+
+function renderReconciliationReport(doc, report) {
+  const matching = report.matching || {};
+  const selected = new Set(report.selectedSections || []);
+  const period = report.sources?.telemetry?.selectedPeriod;
+
+  renderKeyValueSection(doc, 'Report overview', {
+    'Report title': report.title,
+    'Overall status': report.status,
+    'Observation period': period ? `${period.from || '…'} → ${period.to || '…'}` : 'All dates',
+    'Generated at': formatDateTime(report.generatedAt),
+    'Sections included': (report.selectedSections || [])
+      .map((id) => RECONCILIATION_PDF_SECTION_LABELS[id] || id)
+      .join(', '),
+  });
+
+  renderTextSection(
+    doc,
+    'Selected sources',
+    Object.entries(report.sources || {})
+      .filter(([, source]) => source)
+      .map(([role, source]) => `• ${role}: ${source.originalName} › ${source.worksheet}`)
+      .join('\n'),
+  );
+
+  if (selected.has('execSummary')) {
+    renderTextSection(
+      doc,
+      'Executive summary',
+      [
+        `Unique installed meters: ${formatNumber(matching.uniqueInstalledMeters)}.`,
+        `Unique telemetry-observed meters: ${formatNumber(matching.uniqueTelemetryMeters)} in the selected period.`,
+        `Matched installed meters: ${formatNumber(matching.matchedInstalledMeters)}${
+          matching.matchPercentage != null ? ` (${matching.matchPercentage}% of installed meters)` : ''
+        }.`,
+        `Installed, not observed: ${formatNumber(matching.installedNotObserved)}.`,
+        `Telemetry-only meters: ${formatNumber(matching.telemetryOnlyMeters)}.`,
+        `Match quality: ${matching.matchQuality || 'unavailable'}; identity mapping ${
+          matching.identityConfirmed ? 'confirmed by the user' : 'not confirmed — counts are informational'
+        }.`,
+        report.completenessNote || '',
+      ]
+        .filter(Boolean)
+        .join('\n'),
+    );
+  }
+
+  if (selected.has('reconciliation')) {
+    renderTable(doc, 'Installed vs. telemetry reconciliation', ['Metric', 'Value'], [
+      ['Unique installed meters', formatNumber(matching.uniqueInstalledMeters)],
+      ['Unique telemetry-observed meters', formatNumber(matching.uniqueTelemetryMeters)],
+      ['Matched installed meters', formatNumber(matching.matchedInstalledMeters)],
+      ['Installed, not observed', formatNumber(matching.installedNotObserved)],
+      ['Telemetry-only meters', formatNumber(matching.telemetryOnlyMeters)],
+      ['Match rate', matching.matchPercentage == null ? '—' : `${matching.matchPercentage}%`],
+      ['Match rate denominator', matching.matchPercentageDenominator || 'unique_installed_meters'],
+      ['Match quality', matching.matchQuality || '—'],
+      ['Mapping status', matching.status || '—'],
+      ['Identity confirmed by user', matching.identityConfirmed ? 'yes' : 'no'],
+    ]);
+  }
+
+  if (selected.has('hesSummary')) {
+    const hes = report.sources?.hes?.summary || null;
+    if (!hes) {
+      renderTextSection(doc, 'HES communication summary', 'HES source unavailable.');
+    } else {
+      renderKeyValueSection(doc, 'HES communication summary', {
+        Level: hes.level === 'meter_level' ? 'Meter level (per-meter status)' : 'Fleet aggregate (daily totals)',
+        'Latest reporting date': hes.latestDate || '—',
+        'Installed (HES)': formatNumber(hes.counts?.installed),
+        Communicating: formatNumber(hes.counts?.communicating),
+        'Non-communicating': formatNumber(hes.counts?.nonCommunicating),
+      });
+      if (hes.level !== 'meter_level') {
+        renderTextSection(
+          doc,
+          'HES scope note',
+          'Fleet aggregates describe the whole site on the latest date; they are never assigned to individual meters.',
+        );
+      }
+    }
+  }
+
+  if (selected.has('unobservedMeters')) {
+    const ids = report.unobservedMeterIds || [];
+    renderTable(
+      doc,
+      `Meters not observed in the selected period (${formatNumber(ids.length)} total)`,
+      ['Meter ID'],
+      ids.map((meterId) => [meterId]),
+    );
+    doc.fillColor(COLORS.muted).font('Helvetica').fontSize(8)
+      .text('This PDF previews the first rows only; the XLSX and CSV exports contain the complete unobserved-meter list.', MARGIN, doc.y, { width: CONTENT_WIDTH });
+    doc.moveDown(0.8);
+  }
+
+  if (selected.has('exceptionDetails')) {
+    const rows = report.exceptions || [];
+    renderTable(
+      doc,
+      `Meter-level exception details (${formatNumber(rows.length)} total)`,
+      ['Meter ID', 'Classification', 'Installed', 'First seen', 'Last seen'],
+      rows.map((row) => [
+        row.meterId,
+        row.classification === 'installed_not_observed' ? 'Installed, not observed' : 'Telemetry only',
+        row.installedOn || '—',
+        row.telemetryFirstSeen ? formatDateTime(row.telemetryFirstSeen) : '—',
+        row.telemetryLastSeen ? formatDateTime(row.telemetryLastSeen) : '—',
+      ]),
+    );
+    doc.fillColor(COLORS.muted).font('Helvetica').fontSize(8)
+      .text('This PDF previews the first rows only; the XLSX and CSV exports contain the complete exception table.', MARGIN, doc.y, { width: CONTENT_WIDTH });
+    doc.moveDown(0.8);
+  }
+
+  if (selected.has('registrationAppendix')) {
+    const registration = report.sources?.registration?.summary || null;
+    if (!registration) {
+      renderTextSection(doc, 'Registration records appendix', 'Registration source unavailable.');
+    } else {
+      renderKeyValueSection(doc, 'Registration records appendix', {
+        'Distinct meter numbers': formatNumber(registration.distinctMeterNumbers),
+        'Valid ID records': formatNumber(registration.validIdRecords),
+        Note: 'Registration is supplementary and unlinked; it does not change installed-fleet, HES or telemetry totals.',
+      });
+    }
+  }
+
+  const warnings = report.warnings || [];
+  if (warnings.length) {
+    renderTextSection(
+      doc,
+      'Warnings and limitations',
+      warnings.map((warning) => `• ${warning.message}`).join('\n'),
+    );
+  }
+}
+
+const RECONCILIATION_PDF_SECTION_LABELS = {
+  execSummary: 'Executive summary',
+  reconciliation: 'Installed vs. telemetry reconciliation',
+  hesSummary: 'HES communication summary',
+  unobservedMeters: 'Meters not observed in the selected period',
+  exceptionDetails: 'Meter-level exception details',
+  registrationAppendix: 'Registration records appendix',
+};
+
+function renderMultiSourceReport(doc, report) {
+  const selected = new Set(report.selectedSections || []);
+  const sources = Object.entries(report.sources || {})
+    .filter(([key]) => selected.has(key))
+    .map(([, source]) => source);
+
+  renderKeyValueSection(doc, 'Report overview', {
+    'Report title': report.title,
+    'Overall status': report.status,
+    'Sources included': sources.length,
+    'Generated at': formatDateTime(report.generatedAt),
+    'Sections included': (report.selectedSections || []).join(', '),
+  });
+
+  renderTextSection(
+    doc,
+    'Selected sources',
+    sources.map((source, index) => `• Source ${index + 1}: ${source.originalName} › ${source.worksheet}`).join('\n') || 'No sources selected.',
+  );
+
+  sources.forEach((source, index) => {
+    renderKeyValueSection(doc, `Source ${index + 1}: ${source.originalName}`, {
+      Worksheet: source.worksheet,
+      'Reported records': source.reportedRecords,
+      'Scanned records': source.scannedRecords,
+      'Blank records': source.blankRecords,
+      'Unresolvable dates': source.invalidDateRecords,
+      'Date range': source.appliedDateRange
+        ? `${source.appliedDateRange.from || '…'} → ${source.appliedDateRange.to || '…'}`
+        : source.dateRange
+          ? `${source.dateRange.from} → ${source.dateRange.to}`
+          : 'All dates',
+    });
+
+    const columns = source.columns || [];
+    renderTable(
+      doc,
+      `Source ${index + 1} columns (${columns.length} total)`,
+      ['Column', 'Inferred type'],
+      columns.slice(0, 25).map((column) => [column.label || column.key, column.inferredType || '']),
+    );
+    if (columns.length > 25) {
+      doc.fillColor(COLORS.muted).font('Helvetica').fontSize(8)
+        .text('This PDF previews the first columns only; the XLSX and CSV exports contain the complete column list.', MARGIN, doc.y, { width: CONTENT_WIDTH });
+      doc.moveDown(0.8);
+    }
+  });
+
+  const warnings = report.warnings || [];
+  if (warnings.length) {
+    renderTextSection(
+      doc,
+      'Warnings and limitations',
+      warnings.map((warning) => `• ${warning.message}`).join('\n'),
+    );
+  }
 }
 
 function renderTextSection(doc, title, text) {
@@ -1059,11 +1291,10 @@ function formatCompactNumber(value) {
 }
 
 function formatKpiNumber(value) {
-  if (Number.isInteger(value)) return formatNumber(value);
-  // Preserve meaningful small measurements without rounding a nonzero value to zero.
-  if (Math.abs(value) >= 1) return value.toLocaleString('en-US', { maximumFractionDigits: 2 });
-  if (Math.abs(value) < 0.000001 && value !== 0) return value.toPrecision(3);
-  return value.toLocaleString('en-US', { maximumFractionDigits: 6 });
+  // One shared precision policy, so a figure reads the same in the PDF, the
+  // workbook and the CSV, and a non-zero measurement is never shown as zero.
+  if (!isFiniteNumber(value)) return String(value ?? '');
+  return formatNumberForDisplay(value);
 }
 
 function formatDateOrText(value) {
@@ -1086,6 +1317,16 @@ function formatDateTime(value) {
 
 function formatNumber(value) {
   return Number(value || 0).toLocaleString('en-US');
+}
+
+/** A count that may be unavailable. An unavailable count is never shown as zero. */
+function formatCount(value) {
+  return value === null || value === undefined ? 'N/A' : formatNumber(value);
+}
+
+/** A percentage that may be unavailable. */
+function formatPercent(value) {
+  return value === null || value === undefined ? 'N/A' : `${value}%`;
 }
 
 function formatValue(value) {

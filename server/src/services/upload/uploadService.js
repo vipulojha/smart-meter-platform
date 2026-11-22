@@ -12,6 +12,8 @@ import { createAuditLog } from '../audit/auditLogService.js';
 import { getDatasetAccessFilter } from '../datasets/datasetAccessService.js';
 import { createNotification } from '../notifications/notificationService.js';
 import { logger } from '../../utils/logger.js';
+import { getUploadDirectory as getConfiguredUploadDirectory } from '../../config/storagePaths.js';
+import { assertSafeXlsxArchive } from '../parsing/xlsxArchiveGuard.js';
 
 const allowedExtensions = new Set(['.csv', '.xlsx']);
 const allowedMimeTypes = new Set([
@@ -29,7 +31,7 @@ const DEFAULT_HISTORY_PAGE_SIZE = 25;
 const MAX_HISTORY_PAGE_SIZE = 100;
 
 export function getUploadDirectory() {
-  return path.resolve(process.cwd(), 'uploads');
+  return getConfiguredUploadDirectory();
 }
 
 export function ensureUploadDirectory(uploadDirectory = getUploadDirectory()) {
@@ -146,7 +148,7 @@ export async function saveUploadedDataset({ file, uploadedBy, uploadRequestId = 
 export async function listUploadedDatasets({ userId, role, page = 1, pageSize = DEFAULT_HISTORY_PAGE_SIZE } = {}) {
   const normalizedPage = normalizePositiveInteger(page, 1);
   const normalizedPageSize = Math.min(MAX_HISTORY_PAGE_SIZE, normalizePositiveInteger(pageSize, DEFAULT_HISTORY_PAGE_SIZE));
-  const filter = getDatasetAccessFilter({ userId, role });
+  const filter = await getDatasetAccessFilter({ userId, role });
   const [datasets, total] = await Promise.all([
     Dataset.find(filter)
     .select('_id originalName uploadDate size mimeType uploadedBy status version createdAt updatedAt')
@@ -176,11 +178,15 @@ export async function listUploadedDatasets({ userId, role, page = 1, pageSize = 
   });
 
   return {
-    items: datasets.map((dataset) => serializeDataset(
-      dataset,
-      parsedByUpload.get(dataset._id.toString()),
-      workspacesByUpload.get(dataset._id.toString()) || [],
-    )),
+    items: datasets.map((dataset) => ({
+      ...serializeDataset(
+        dataset,
+        parsedByUpload.get(dataset._id.toString()),
+        workspacesByUpload.get(dataset._id.toString()) || [],
+      ),
+      // The list holds only owned or actively granted datasets.
+      access: dataset.uploadedBy.toString() === String(userId) ? 'owner' : 'shared',
+    })),
     pagination: {
       page: normalizedPage,
       pageSize: normalizedPageSize,
@@ -311,6 +317,9 @@ async function validateXlsxContent(filePath) {
   } finally {
     await handle.close();
   }
+
+  // Reject zip bombs and malformed archives before the reader inflates anything.
+  await assertSafeXlsxArchive(filePath);
 
   try {
     const sheets = await readExcelFile(filePath);

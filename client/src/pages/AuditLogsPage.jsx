@@ -115,7 +115,12 @@ export default function AuditLogsPage() {
         <CardHeader className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
           <div>
             <h3 className="text-lg font-semibold">Activity trail</h3>
-            <p className="text-sm text-base-content/60">Showing the latest {logs.length} audit event{logs.length === 1 ? '' : 's'}.</p>
+            <p className="text-sm text-base-content/60">
+              Showing the latest {logs.length} audit event{logs.length === 1 ? '' : 's'}.
+              {logs.length >= 100
+                ? ' Older events beyond the latest 100 are not included; narrow the filters to find earlier activity.'
+                : ''}
+            </p>
           </div>
           <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto_auto]">
             <Select

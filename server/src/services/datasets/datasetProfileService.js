@@ -5,7 +5,10 @@ import ParsedDataset from '../../models/ParsedDataset.js';
 export async function getDatasetProfile(uploadId, access) {
   const { upload, parsedDataset } = await ensureParsedDataset(uploadId, access);
   const profile = hydrateColumnMetadata(parsedDataset);
-  const previousUploadComparison = await buildPreviousUploadComparison(upload, profile);
+  // Earlier versions are separate datasets; only their owner may see them compared.
+  const previousUploadComparison = upload.uploadedBy?.toString() === String(access?.userId)
+    ? await buildPreviousUploadComparison(upload, profile)
+    : null;
 
   return {
     uploadId: upload._id.toString(),

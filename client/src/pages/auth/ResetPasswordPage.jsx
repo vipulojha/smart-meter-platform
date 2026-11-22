@@ -43,10 +43,7 @@ export default function ResetPasswordPage() {
       setSuccess(true);
     } catch (error) {
       setErrorMessage(
-        getApiErrorMessage(
-          error,
-          'This password reset link is invalid or has expired. Please request a new link.',
-        ),
+        getApiErrorMessage(error, 'This password reset link is invalid or has expired. Please request a new link.'),
       );
     } finally {
       setLoading(false);
@@ -57,19 +54,14 @@ export default function ResetPasswordPage() {
     return (
       <AuthCard>
         <div className="space-y-6">
-          <AuthHeader
-            title="Invalid reset link"
-            description="The password recovery link is missing or malformed."
-          />
+          <AuthHeader title="Invalid reset link" description="The password recovery link is missing or malformed." />
 
-          <div
-            role="alert"
-            className="flex items-center gap-3 rounded-xl border border-warning/30 bg-warning/10 p-4 text-xs text-warning-content dark:text-warning"
-          >
-            <span className="material-symbols-outlined text-warning text-lg">warning</span>
-            <span>
-              Reset tokens are single-use and expire after 1 hour. Please request a new link to proceed.
-            </span>
+          <div role="alert" className="flex items-start gap-3 rounded-xl border border-warning/30 bg-warning/10 p-4 text-sm text-warning">
+            <span className="material-symbols-outlined text-warning text-lg mt-0.5">warning</span>
+            <div className="space-y-1">
+              <p className="font-semibold">Invalid or missing reset link.</p>
+              <p className="text-warning">Reset tokens are single-use and expire after 1 hour. Please request a new link to proceed.</p>
+            </div>
           </div>
 
           <div className="space-y-3 pt-2">
@@ -85,56 +77,37 @@ export default function ResetPasswordPage() {
     );
   }
 
-  const isExpiredOrInvalid = errorMessage.toLowerCase().includes('expired') || errorMessage.toLowerCase().includes('invalid');
   const hasMinLength = password.length >= 8;
   const passwordsMatch = Boolean(password && confirmPassword && password === confirmPassword);
+  const isExpiredOrInvalid = errorMessage.toLowerCase().includes('expired') || errorMessage.toLowerCase().includes('invalid');
 
   return (
     <AuthCard>
       <div className="space-y-6">
-        <AuthHeader
-          title="Create new password"
-          description="Choose a strong, unique password to secure your account."
-        />
+        <AuthHeader title="Create new password" description="Choose a strong, unique password to secure your account." />
 
         {errorMessage ? (
-          <div
-            role="alert"
-            className="flex flex-col gap-3 rounded-xl border border-rose-200 bg-rose-50/80 p-4 text-xs text-rose-800 dark:border-rose-900/50 dark:bg-rose-950/30 dark:text-rose-300"
-          >
-            <div className="flex items-center gap-3">
-              <span className="material-symbols-outlined text-rose-600 text-lg">error</span>
+          <div role="alert" className="flex items-start gap-3 rounded-xl border border-error/30 bg-error/10 p-4 text-sm text-error">
+            <span className="material-symbols-outlined text-error text-lg mt-0.5">error</span>
+            <div className="space-y-1">
               <span className="font-medium">{errorMessage}</span>
-            </div>
-            {isExpiredOrInvalid ? (
-              <div className="pt-1">
-                <Link
-                  to="/forgot-password"
-                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-primary hover:text-accent-hover underline underline-offset-2"
-                >
+              {isExpiredOrInvalid ? (
+                <Link to="/forgot-password" className="inline-flex items-center gap-1.5 text-xs font-semibold text-primary hover:text-accent-hover transition-colors underline underline-offset-2 mt-1">
                   <span className="material-symbols-outlined text-[14px]">refresh</span>
                   Request a new recovery link
                 </Link>
-              </div>
-            ) : null}
+              ) : null}
+            </div>
           </div>
         ) : null}
 
         {success ? (
           <div className="space-y-6">
-            <div
-              role="status"
-              className="flex items-start gap-3 rounded-xl border border-emerald-200 bg-emerald-50/80 p-4 text-xs text-emerald-900 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-200"
-            >
-              <span className="material-symbols-outlined text-emerald-600 text-lg mt-0.5">
-                check_circle
-              </span>
+            <div role="status" className="flex items-start gap-3 rounded-xl border border-success/30 bg-success/10 p-4 text-sm text-success">
+              <span className="material-symbols-outlined text-success text-lg mt-0.5">check_circle</span>
               <div className="space-y-1">
-                <p className="font-semibold">Password Reset Successfully</p>
-                <p className="text-emerald-800 dark:text-emerald-300 leading-relaxed">
-                  Your password has been updated. You can now sign in to your workspace using your new
-                  credentials.
-                </p>
+                <p className="font-semibold">Password reset successfully.</p>
+                <p className="text-success leading-relaxed">Your password has been updated. You can now sign in to your workspace using your new credentials.</p>
               </div>
             </div>
 
@@ -155,6 +128,7 @@ export default function ResetPasswordPage() {
               minLength={8}
               disabled={loading}
               helperText="Minimum 8 characters with letters and numbers recommended."
+              error={password && !hasMinLength ? 'At least 8 characters required.' : undefined}
             />
 
             <PasswordField
@@ -167,16 +141,9 @@ export default function ResetPasswordPage() {
               required
               minLength={8}
               disabled={loading}
-              helperText={
-                confirmPassword
-                  ? passwordsMatch
-                    ? '✓ Passwords match'
-                    : '✗ Passwords do not match'
-                  : ''
-              }
+              error={confirmPassword && confirmPassword !== password ? 'Passwords do not match.' : undefined}
             />
 
-            {/* Requirement checklist */}
             <div className="rounded-lg border border-outline-variant/30 bg-surface-container-low/50 p-3 text-xs space-y-1 text-on-surface-variant">
               <div className="flex items-center gap-1.5 font-medium text-on-surface">
                 <span className="material-symbols-outlined text-[15px] text-primary">verified_user</span>
@@ -192,21 +159,12 @@ export default function ResetPasswordPage() {
               </ul>
             </div>
 
-            <Button
-              type="submit"
-              variant="primary"
-              className="w-full"
-              loading={loading}
-              disabled={loading || !password || !confirmPassword || !hasMinLength || !passwordsMatch}
-            >
+            <Button type="submit" variant="primary" className="w-full" loading={loading} disabled={loading || !password || !confirmPassword || !hasMinLength || !passwordsMatch}>
               {loading ? 'Resetting password…' : 'Update password'}
             </Button>
 
             <div className="text-center pt-2">
-              <Link
-                to="/login"
-                className="text-xs font-semibold text-on-surface-variant hover:text-primary transition-colors inline-flex items-center gap-1"
-              >
+              <Link to="/login" className="text-xs font-semibold text-on-surface-variant hover:text-primary transition-colors inline-flex items-center gap-1">
                 <span className="material-symbols-outlined text-[14px]">arrow_back</span>
                 <span>Cancel and back to sign in</span>
               </Link>

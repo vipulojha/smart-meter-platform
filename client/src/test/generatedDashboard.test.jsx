@@ -59,13 +59,13 @@ const drilldownPage = (items, pagination) => ({ items, pagination: { pageSize: 5
 test('investigates meters through the server drilldown instead of filtering the local population', async () => {
   mocks.metadata.mockResolvedValue(sgmMetadata());
   mocks.drilldown.mockResolvedValue(drilldownPage(
-    [{ meterId: 'MTR001', lastSeen: '2026-07-14', lastSeenTime: '10:00:00', flagCodes: ['low_battery'], flags: ['Low Battery (3.50V)'], batteryVoltageV: 3.5, reportingOnLatestDate: true }],
+    [{ meterId: 'SYN-001', lastSeen: '2026-07-14', lastSeenTime: '10:00:00', flagCodes: ['low_battery'], flags: ['Low Battery (3.50V)'], batteryVoltageV: 3.5, reportingOnLatestDate: true }],
     { page: 1, total: 1, totalPages: 1 },
   ));
 
   render(<MemoryRouter initialEntries={['/analytics/dashboard?dataset=dataset-1']}><GeneratedDashboardPage /></MemoryRouter>);
 
-  await screen.findByText('MTR001');
+  await screen.findByText('SYN-001');
   const [, params] = mocks.drilldown.mock.calls.at(-1);
   expect(params).toMatchObject({ page: 1, pageSize: 50, onlyExceptions: true });
   // The meter is present only in the drilldown response, never in metadata.

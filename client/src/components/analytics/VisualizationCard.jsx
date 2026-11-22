@@ -75,44 +75,49 @@ const CHART_TYPE_LABELS = {
   area: 'Area Trend',
   pie: 'Breakdown',
   scatter: 'Distribution',
-  histogram: 'Frequency Distribution',
+  histogram: 'Value distribution',
   table: 'Detail Table',
   kpi: 'Key Metric',
 };
 
-function getVisualContext(visual) {
+function getVisualContext(visual, fields = []) {
   if (visual.description) return visual.description;
   const agg = AGGREGATION_LABELS[visual.aggregation] || visual.aggregation || '';
+  const xField = fields.find((field) => field.key === visual.xField);
+  const yField = fields.find((field) => field.key === visual.yField);
+  const xLabel = xField?.displayLabel || xField?.label || visual.xField;
+  const yLabel = yField?.displayLabel || yField?.label || visual.yField;
   if (visual.type === 'kpi') {
-    return `Shows the ${agg.toLowerCase()} for ${visual.yField || visual.xField || 'available records'} as a quick summary.`;
+    return `Shows the ${agg.toLowerCase()} for ${yLabel || xLabel || 'available rows'} as a quick summary.`;
   }
   if (visual.type === 'line' || visual.type === 'area') {
-    return `Shows how ${agg.toLowerCase()} ${visual.yField || 'values'} changes across ${visual.xField || 'the available sequence'} so trends and peaks are easy to identify.`;
+    return `Shows how ${agg.toLowerCase()} ${yLabel || 'values'} change over ${xLabel || 'time'} so trends and peaks are easy to see.`;
   }
   if (visual.type === 'histogram') {
-    return `Shows how ${visual.yField || visual.xField || 'numeric values'} is distributed and helps reveal common ranges and unusual values.`;
+    return `Shows how ${yLabel || xLabel || 'numeric values'} is distributed and helps reveal common ranges and unusual values.`;
   }
   if (visual.type === 'scatter') {
-    return `Compares ${visual.xField || 'one numeric field'} with ${visual.yField || 'another numeric field'} to reveal possible relationships and unusual points.`;
+    return `Compares ${xLabel || 'one number column'} with ${yLabel || 'another number column'} to reveal possible relationships and unusual points.`;
   }
   if (visual.type === 'table') {
-    return 'Shows a bounded record sample for checking the detail behind the dashboard summaries.';
+    return 'Shows sample rows so you can check the details behind the dashboard summaries.';
   }
   if (visual.xField && visual.yField) {
-    return `Compares ${agg.toLowerCase()} ${visual.yField} across ${visual.xField} so leading groups and differences are easy to identify.`;
+    return `Compares ${agg.toLowerCase()} ${yLabel} across ${xLabel} so leading groups and differences are easy to identify.`;
   }
   if (visual.xField) {
-    return `Shows how records are distributed across ${visual.xField} so the most common groups are easy to identify.`;
+    return `Shows how rows are distributed across ${xLabel} so the most common groups are easy to see.`;
   }
   if (visual.yField) {
-    return `Summarizes the ${agg.toLowerCase()} for ${visual.yField} using the available records.`;
+    return `Summarizes the ${agg.toLowerCase()} for ${yLabel} using the available rows.`;
   }
-  return 'Shows a bounded analytical view derived from the selected dataset and sheet.';
+  return 'A summary of the selected dataset and sheet.';
 }
 
 export default function VisualizationCard({
   visual,
   result,
+  fields = [],
   loading,
   selected,
   onSelect,
@@ -125,14 +130,14 @@ export default function VisualizationCard({
 }) {
   const pivoted = useMemo(() => pivotData(result?.data || []), [result]);
   const hasData = result?.data?.length > 0;
-  const contextText = useMemo(() => getVisualContext(visual), [visual]);
+  const contextText = useMemo(() => getVisualContext(visual, fields), [fields, visual]);
 
   return (
     <Card className={`min-w-0 overflow-hidden transition-all duration-150 rounded-lg ${selected ? 'border-primary ring-2 ring-primary/20 shadow-md' : 'hover:border-outline-variant/60'}`}>
       <CardHeader className="flex flex-row items-start justify-between gap-3 border-b border-outline-variant/20 bg-surface-container-low/40 px-4 py-3">
         <button type="button" className={`min-w-0 flex-1 text-left ${readOnly ? 'cursor-default' : 'cursor-pointer group'}`} onClick={readOnly ? undefined : onSelect} aria-pressed={selected} disabled={readOnly}>
           <div className="flex items-center gap-2">
-            <h3 className={`truncate text-xs font-bold tracking-tight text-on-surface ${readOnly ? '' : 'group-hover:text-primary transition-colors'}`}>
+            <h3 className={`break-words text-xs font-bold tracking-tight text-on-surface ${readOnly ? '' : 'group-hover:text-primary transition-colors'}`}>
               {visual.title}
             </h3>
             {selected && (
@@ -192,23 +197,23 @@ export default function VisualizationCard({
           <div className={`flex ${visual.type === 'kpi' ? 'h-[100px]' : 'h-[240px]'} items-center justify-center rounded-md bg-surface-container-low`} role="status" aria-label={`Loading ${visual.title}`}>
             <div className="flex flex-col items-center gap-2">
               <div className="h-5 w-5 animate-spin rounded-full border-2 border-primary border-t-transparent" />
-              <p className="text-xs text-on-surface-variant">Rendering visual...</p>
+              <p className="text-xs text-on-surface-variant">Loading chart…</p>
             </div>
           </div>
         ) : result?.error ? (
           <EmptyState
-            title="Unable to load this visualization."
-            description={result.error}
+            title="This chart is unavailable"
+            description="Try again, or choose a different chart."
           />
         ) : !hasData ? (
           <EmptyState title="Not enough data to visualize" description="Adjust fields or filters, then apply the visual settings." />
         ) : (
-          <Visual visual={visual} result={result} pivoted={pivoted} />
+          <Visual visual={visual} result={result} pivoted={pivoted} fields={fields} />
         )}
         {result?.meta?.approximate ? (
           <div className="mt-2.5 flex items-center gap-1.5 text-[11px] text-outline font-mono">
             <span className="material-symbols-outlined text-[14px]" aria-hidden="true">info</span>
-            <span>Bounded result shown for performance.</span>
+            <span>Showing a sample to keep the dashboard responsive.</span>
           </div>
         ) : null}
       </CardBody>
@@ -216,14 +221,33 @@ export default function VisualizationCard({
   );
 }
 
-function Visual({ visual, result, pivoted }) {
+function Visual({ visual, result, pivoted, fields }) {
+  const yField = fields.find((field) => field.key === visual.yField);
+  const xField = fields.find((field) => field.key === visual.xField);
+  const valueLabel = yField?.displayLabel || yField?.label || visual.yField || 'Value';
+  const countAggregation = ['count', 'distinctCount'].includes(visual.aggregation) && visual.type !== 'scatter';
+  const valueUnit = yField?.unit && !countAggregation ? yField.unit : '';
+  const labelWithUnit = (label, unit) => (label && unit ? `${label} (${unit})` : label || '');
+  const valueAxisLabel = visual.aggregation === 'count' && visual.type !== 'scatter' ? 'Rows' : labelWithUnit(valueLabel, valueUnit);
+  const categoryAxisLabel = visual.type === 'histogram'
+    ? labelWithUnit(valueLabel, yField?.unit)
+    : labelWithUnit(xField?.displayLabel || xField?.label || visual.xField, xField?.unit);
+  const formatMeasure = (value) => `${formatValue(value)}${valueUnit ? ` ${valueUnit}` : ''}`;
+  const formatCategory = (value) => `${formatValue(value)}${xField?.unit ? ` ${xField.unit}` : ''}`;
+  const formatTooltip = (value, name) => [formatMeasure(value), name === 'value' ? valueAxisLabel : name];
+  const formatScatterTooltip = (value, name) => {
+    const isXValue = name === categoryAxisLabel || name === visual.xField;
+    const unit = isXValue ? xField?.unit : valueUnit;
+    return [`${formatValue(value)}${unit ? ` ${unit}` : ''}`, isXValue ? categoryAxisLabel : valueAxisLabel];
+  };
+
   if (visual.type === 'kpi') {
     const val = result.data[0]?.value;
-    const aggLabel = visual.aggregation === 'distinctCount' ? 'Unique Count' : visual.aggregation === 'count' ? 'Total Count' : visual.aggregation === 'average' ? 'Average' : visual.aggregation === 'sum' ? 'Total' : visual.aggregation;
+    const aggLabel = visual.aggregation === 'distinctCount' ? 'Unique values' : visual.aggregation === 'count' ? 'Row count' : visual.aggregation === 'average' ? 'Average' : visual.aggregation === 'sum' ? 'Total' : visual.aggregation;
     return (
       <div className="flex min-h-[100px] flex-col justify-center py-1">
         <p className="font-mono text-3xl sm:text-4xl font-bold tracking-tight text-on-surface tabular-nums">
-          {formatValue(val)}
+          {formatMeasure(val)}
         </p>
         <div className="mt-2 flex items-center gap-2">
           <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider bg-primary/10 text-primary font-mono">
@@ -231,7 +255,7 @@ function Visual({ visual, result, pivoted }) {
           </span>
           {visual.yField && (
             <span className="text-xs text-on-surface-variant font-mono truncate">
-              {visual.yField}
+              {yField?.displayLabel || yField?.label || visual.yField}
             </span>
           )}
         </div>
@@ -247,7 +271,7 @@ function Visual({ visual, result, pivoted }) {
           <Pie data={result.data} dataKey="value" nameKey="x" innerRadius={visual.type === 'donut' ? 62 : 0} outerRadius={100} isAnimationActive={false}>
             {result.data.map((entry, index) => <Cell key={`${entry.x}-${index}`} fill={COLORS[index % COLORS.length]} />)}
           </Pie>
-          <Tooltip formatter={formatValue} />
+          <Tooltip formatter={formatTooltip} />
           {visual.options?.showLegend !== false ? <Legend /> : null}
         </PieChart>
       </ResponsiveContainer>
@@ -258,9 +282,9 @@ function Visual({ visual, result, pivoted }) {
       <ResponsiveContainer width="100%" height={260}>
         <ScatterChart margin={{ top: 12, right: 18, bottom: 20, left: 0 }}>
           <CartesianGrid strokeDasharray="3 3" />
-          <XAxis type="number" dataKey="x" name={visual.xField} tickFormatter={formatValue} />
-          <YAxis type="number" dataKey="y" name={visual.yField} tickFormatter={formatValue} />
-          <Tooltip cursor={{ strokeDasharray: '3 3' }} formatter={formatValue} />
+          <XAxis type="number" dataKey="x" name={categoryAxisLabel} tickFormatter={formatCategory} label={{ value: categoryAxisLabel, position: 'insideBottom', offset: -14 }} height={42} />
+          <YAxis type="number" dataKey="y" name={valueAxisLabel} tickFormatter={formatMeasure} label={{ value: valueAxisLabel, angle: -90, position: 'insideLeft' }} />
+          <Tooltip cursor={{ strokeDasharray: '3 3' }} formatter={formatScatterTooltip} />
           <Scatter data={result.data} fill={COLORS[0]} isAnimationActive={false} />
         </ScatterChart>
       </ResponsiveContainer>
@@ -273,9 +297,9 @@ function Visual({ visual, result, pivoted }) {
       <ResponsiveContainer width="100%" height={260}>
         <Chart data={pivoted.rows} margin={{ top: 12, right: 18, bottom: 20, left: 0 }}>
           <CartesianGrid strokeDasharray="3 3" />
-          <XAxis dataKey="x" minTickGap={24} tickFormatter={formatAxisTick} />
-          <YAxis tickFormatter={formatValue} width={64} />
-          <Tooltip formatter={formatValue} />
+          <XAxis dataKey="x" minTickGap={24} tickFormatter={formatAxisTick} label={{ value: categoryAxisLabel, position: 'insideBottom', offset: -14 }} height={42} />
+          <YAxis tickFormatter={formatMeasure} width={70} label={{ value: valueAxisLabel, angle: -90, position: 'insideLeft' }} />
+          <Tooltip formatter={formatTooltip} />
           {visual.options?.showLegend !== false ? <Legend /> : null}
           {pivoted.series.map((series, index) => <Series key={series} type="monotone" dataKey={series} stroke={COLORS[index % COLORS.length]} fill={COLORS[index % COLORS.length]} fillOpacity={visual.type === 'area' ? 0.18 : 0} strokeWidth={2.5} isAnimationActive={false} />)}
         </Chart>
@@ -290,9 +314,9 @@ function Visual({ visual, result, pivoted }) {
     <ResponsiveContainer width="100%" height={260}>
       <BarChart data={data} layout={horizontal ? 'vertical' : 'horizontal'} margin={{ top: 12, right: 18, bottom: 24, left: horizontal ? 44 : 0 }}>
         <CartesianGrid strokeDasharray="3 3" />
-        {horizontal ? <XAxis type="number" tickFormatter={formatValue} /> : <XAxis dataKey="x" type="category" minTickGap={16} tickFormatter={formatAxisTick} />}
-        {horizontal ? <YAxis dataKey="x" type="category" width={100} tickFormatter={formatAxisTick} /> : <YAxis tickFormatter={formatValue} width={64} />}
-        <Tooltip formatter={formatValue} />
+        {horizontal ? <XAxis type="number" tickFormatter={formatMeasure} label={{ value: valueAxisLabel, position: 'insideBottom', offset: -14 }} height={42} /> : <XAxis dataKey="x" type="category" minTickGap={16} tickFormatter={formatCategory} label={{ value: categoryAxisLabel, position: 'insideBottom', offset: -14 }} height={42} />}
+        {horizontal ? <YAxis dataKey="x" type="category" width={100} tickFormatter={formatAxisTick} label={{ value: categoryAxisLabel, angle: -90, position: 'insideLeft' }} /> : <YAxis tickFormatter={visual.type === 'histogram' ? formatValue : formatMeasure} width={70} label={{ value: visual.type === 'histogram' || visual.aggregation === 'count' ? 'Records' : valueAxisLabel, angle: -90, position: 'insideLeft' }} />}
+        <Tooltip formatter={visual.type === 'histogram' ? formatValue : formatTooltip} />
         {visual.options?.showLegend !== false ? <Legend /> : null}
         {series.map((seriesKey, index) => <Bar key={seriesKey} dataKey={seriesKey} stackId={visual.options?.stacked ? 'stack' : undefined} fill={COLORS[index % COLORS.length]} radius={[4, 4, 0, 0]} isAnimationActive={false} />)}
       </BarChart>

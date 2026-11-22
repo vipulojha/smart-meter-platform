@@ -1,10 +1,11 @@
 import { useEffect, useId, useRef } from 'react';
 
-export default function Modal({ open, title, children, footer, onClose }) {
+export default function Modal({ open, title, children, footer, onClose, size = 'md' }) {
   const titleId = useId();
   const dialogRef = useRef(null);
   const previousFocusRef = useRef(null);
   const onCloseRef = useRef(onClose);
+  const sizeClasses = size === 'xl' ? 'max-w-4xl' : 'max-w-lg';
 
   useEffect(() => {
     onCloseRef.current = onClose;
@@ -58,7 +59,7 @@ export default function Modal({ open, title, children, footer, onClose }) {
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className="max-h-[calc(100vh-4rem)] w-full max-w-lg overflow-y-auto rounded-xl border border-base-300 bg-base-100 shadow-xl"
+        className={`max-h-[calc(100vh-4rem)] w-full ${sizeClasses} overflow-y-auto rounded-xl border border-base-300 bg-base-100 shadow-xl`}
       >
         <div className="flex items-center justify-between gap-4 border-b border-base-300 px-5 py-4">
           <h2 id={titleId} className="text-base font-semibold text-base-content">{title}</h2>

@@ -2,8 +2,6 @@
 import fs from 'node:fs/promises';
 import { Buffer } from 'node:buffer';
 import zlib from 'node:zlib';
-import path from 'node:path';
-import { fileURLToPath, URL } from 'node:url';
 import request from 'supertest';
 import readXlsxFile from 'read-excel-file/node';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
@@ -12,10 +10,9 @@ import { disconnectDatabase, startInMemoryDatabase } from './config/db.js';
 import Dataset from './models/Dataset.js';
 import User from './models/User.js';
 import { hashPassword } from './services/auth/authService.js';
-import { createMultiSheetAnalyticsBuffer, createSgmTelemetryBuffer } from './test/fixtureFactory.js';
+import { createMultiSheetAnalyticsBuffer, createSgmTelemetryBuffer, createSyntheticSgmTelemetryBuffer } from './test/fixtureFactory.js';
 import { generateReport } from './services/reporting/reportGenerationService.js';
-import { createReportPdf } from './services/reporting/reportPdfService.js';
-import { createReportXlsx } from './services/reporting/reportExportService.js';
+import { isNativeChartExportAvailable } from './services/reporting/reportExportService.js';
 
 const env = {
   clientUrl: 'http://localhost:5173',
@@ -249,9 +246,9 @@ describe('Export Overhaul — Real Visual Reports', () => {
       expect(dump).not.toContain('Returned Row');
     });
 
-    test('workbook contains native Excel chart objects or drawing XML parts', async () => {
+    test.runIf(isNativeChartExportAvailable())('workbook contains native Excel chart objects when the enhancement is requested', async () => {
       const res = await request(app)
-        .get(`${baseUri()}/xlsx`)
+        .get(`${baseUri()}/xlsx?nativeCharts=true`)
         .set('Authorization', `Bearer ${tokenA}`)
         .buffer(true)
         .parse(binaryParser);
@@ -259,7 +256,7 @@ describe('Export Overhaul — Real Visual Reports', () => {
       const str = res.body.toString('latin1');
       const hasChartOrDrawing = str.includes('drawings/drawing') || str.includes('charts/chart');
       expect(hasChartOrDrawing).toBe(true);
-    });
+    }, 60_000);
   });
 
   describe('CSV Export', () => {
@@ -421,58 +418,73 @@ describe('Export Overhaul — Real Visual Reports', () => {
       expect((await request(app).get(`${baseUri()}/summary/csv`)).status).toBe(401);
     });
 
-    test('blocks User B from exporting User A dashboard via PDF, XLSX, CSV, or Summary CSV with 403', async () => {
+    test('blocks User B from exporting User A dashboard via PDF, XLSX, CSV, or Summary CSV with 404', async () => {
       const pdfRes = await request(app)
         .get(`${baseUri()}/pdf`)
         .set('Authorization', `Bearer ${tokenB}`);
-      expect(pdfRes.status).toBe(403);
-      expect(pdfRes.body.error?.code).toBe('FORBIDDEN');
+      expect(pdfRes.status).toBe(404);
+      expect(pdfRes.body.error?.code).toBe('NOT_FOUND');
 
       const xlsxRes = await request(app)
         .get(`${baseUri()}/xlsx`)
         .set('Authorization', `Bearer ${tokenB}`);
-      expect(xlsxRes.status).toBe(403);
-      expect(xlsxRes.body.error?.code).toBe('FORBIDDEN');
+      expect(xlsxRes.status).toBe(404);
+      expect(xlsxRes.body.error?.code).toBe('NOT_FOUND');
 
       const csvRes = await request(app)
         .get(`${baseUri()}/csv`)
         .set('Authorization', `Bearer ${tokenB}`);
-      expect(csvRes.status).toBe(403);
-      expect(csvRes.body.error?.code).toBe('FORBIDDEN');
+      expect(csvRes.status).toBe(404);
+      expect(csvRes.body.error?.code).toBe('NOT_FOUND');
 
       const summaryCsvRes = await request(app)
         .get(`${baseUri()}/summary/csv`)
         .set('Authorization', `Bearer ${tokenB}`);
-      expect(summaryCsvRes.status).toBe(403);
-      expect(summaryCsvRes.body.error?.code).toBe('FORBIDDEN');
+      expect(summaryCsvRes.status).toBe(404);
+      expect(summaryCsvRes.body.error?.code).toBe('NOT_FOUND');
     });
   });
 });
 
-// Opt-in real-file proof: does not require the user's private workbook in CI.
-describe.skipIf(!process.env.EXPORT_VERIFY_DIR)('Real export presentation verification', () => {
-  async function uploadAndExport(buffer, name, stem) {
-    const upload = await request(app).post('/api/upload')
-      .set('Authorization', `Bearer ${tokenA}`).attach('file', buffer, { filename: name });
+// Export presentation verification. These checks run by default and use a
+// compact, entirely synthetic SGM workbook. Set EXPORT_VERIFY_DIR to also
+// write the produced artefacts to disk.
+describe('Export presentation verification', () => {
+  async function uploadAndExport(buffer, name) {
+    const upload = await request(app)
+      .post('/api/upload')
+      .set('Authorization', `Bearer ${tokenA}`)
+      .attach('file', buffer, { filename: name });
     expect(upload.status).toBe(201);
     if (upload.body.data?.storagePath) uploadedFiles.add(upload.body.data.storagePath);
     const data = await generateReport({ reportTypeId: 'analytics', uploadId: upload.body.data.id, userId: userA.id, role: userA.role, viewMode: 'curated' });
-    const directory = path.resolve(process.env.EXPORT_VERIFY_DIR);
-    await fs.mkdir(directory, { recursive: true });
-    await fs.writeFile(path.join(directory, `${stem}.pdf`), await createReportPdf(data));
-    await fs.writeFile(path.join(directory, `${stem}.xlsx`), await createReportXlsx(data));
-    // Only report metadata needed for proof; no authentication values are persisted.
-    await fs.writeFile(path.join(directory, `${stem}-metadata.json`), JSON.stringify({ dataset: data.report.dataset, presentation: data.report.presentation, operationalSummary: data.report.operationalSummary }, null, 2));
+
+    // The verification artefacts are produced by verificationEvidence.test.js,
+    // which validates every file before it is written.
     return data;
   }
 
-  test('real SGM workbook retains the verified observed population and values', async () => {
-    const workbook = fileURLToPath(new URL('../../SGM Data-6-14 Jul 2026.xlsx', import.meta.url));
-    const data = await uploadAndExport(await fs.readFile(workbook), 'SGM Data-6-14 Jul 2026.xlsx', 'sgm');
-    expect(data.report.dataset.rowCount).toBe(26402);
-    expect(data.report.operationalSummary).toMatchObject({ observedMeters: 155, activeReportingMeters: 144, activeReportingPercentage: 92.9, reportingDate: '2026-07-14', lowBatteryCount: 47, lowBalanceCount: 18, eBalanceCount: 64, sovStuckCount: 2, tamperAlertMetersCount: 38 });
-    expect(data.report.presentation.kpis.slice(0, 7).map((k) => k.value)).toEqual([155, 144, 47, 18, 64, 2, 38]);
-    expect(data.report.presentation.takeaway).toBe(data.report.operationalSummary.takeaways.overview);
+  test('synthetic SGM telemetry workbook retains the verified observed population and values', async () => {
+    const data = await uploadAndExport(await createSyntheticSgmTelemetryBuffer(), 'synthetic-sgm-telemetry.xlsx');
+    expect(data.report.dataset.rowCount).toBe(12);
+    expect(data.report.operationalSummary).toMatchObject({
+      observedMeters: 6,
+      activeReportingMeters: 6,
+      activeReportingPercentage: 100,
+      reportingDate: '2026-07-14',
+      lowBatteryCount: 1,
+      zeroBatteryCount: 1,
+      lowBalanceCount: 1,
+      eBalanceCount: 2,
+      sovStuckCount: 1,
+      highTempCount: 1,
+      unmeasuredSignalCount: 1,
+      tamperIndicatorRowCount: 6,
+      tamperAlertMetersCount: 3,
+    });
+    // The small gas reading keeps its precision in the summary.
+    expect(data.report.operationalSummary.totalGasConsumptionM3).toBe(0.214);
+    expect(data.report.operationalSummary.takeaways.overview).toContain('6 of 6 observed meters');
   }, 120000);
 
   const fixtures = [
@@ -484,7 +496,7 @@ describe.skipIf(!process.env.EXPORT_VERIFY_DIR)('Real export presentation verifi
     ['one-column', 'Value\nalpha\nbeta\ngamma\n'],
   ];
   test.each(fixtures)('%s ingest/export stays generic', async (name, csv) => {
-    const data = await uploadAndExport(Buffer.from(csv), `${name}.csv`, name);
+    const data = await uploadAndExport(Buffer.from(csv), `${name}.csv`);
     expect(data.report.operationalSummary).toBeNull();
     expect(JSON.stringify(data.report.presentation)).not.toMatch(/HES|SOV|RSSI|Observed Meters|Low Battery|Installed Fleet/);
     expect(data.report.presentation.sections.every((s) => s.visuals.length > 0)).toBe(true);

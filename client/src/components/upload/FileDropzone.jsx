@@ -5,16 +5,24 @@ import Badge from '../ui/Badge';
 export default function FileDropzone({ accept, onFileSelect, disabled = false }) {
   const inputRef = useRef(null);
   const [isDragging, setIsDragging] = useState(false);
+  const [notice, setNotice] = useState('');
 
   const openPicker = () => {
     inputRef.current?.click();
   };
 
   const handleFiles = (files) => {
-    const file = files?.[0];
-    if (file) {
-      onFileSelect(file);
-    }
+    const list = files ? [...files] : [];
+    if (!list.length) return;
+
+    // Each upload is a single dataset. Tell the user explicitly instead of
+    // silently discarding the extra files.
+    setNotice(
+      list.length > 1
+        ? 'Only the first file was added. Upload datasets one at a time.'
+        : '',
+    );
+    onFileSelect(list[0]);
   };
 
   return (
@@ -42,7 +50,12 @@ export default function FileDropzone({ accept, onFileSelect, disabled = false })
         type="file"
         accept={accept}
         className="hidden"
-        onChange={(event) => handleFiles(event.target.files)}
+        onChange={(event) => {
+          handleFiles(event.target.files);
+          // Reset so re-picking the same file after a validation error fires
+          // onChange again.
+          event.target.value = '';
+        }}
         disabled={disabled}
       />
       <div className="flex flex-col items-center gap-3 text-center">
@@ -52,7 +65,7 @@ export default function FileDropzone({ accept, onFileSelect, disabled = false })
         <div className="space-y-1">
           <p className="text-sm font-bold text-on-surface">Drag and drop your dataset</p>
           <p className="max-w-sm text-xs text-on-surface-variant">
-            Upload CSV or Excel files to automatically infer schema, profile quality, and synthesize visual models.
+            Upload a CSV or Excel file. We’ll check its columns and data quality, then suggest useful charts.
           </p>
         </div>
         <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
@@ -63,6 +76,11 @@ export default function FileDropzone({ accept, onFileSelect, disabled = false })
             CSV · XLSX · up to 25 MB
           </Badge>
         </div>
+        {notice ? (
+          <p role="status" className="text-xs text-warning">
+            {notice}
+          </p>
+        ) : null}
       </div>
     </div>
   );

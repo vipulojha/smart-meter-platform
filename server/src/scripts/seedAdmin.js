@@ -1,6 +1,6 @@
-import bcrypt from 'bcrypt';
 import User from '../models/User.js';
 import mongoose from 'mongoose';
+import { hashPassword } from '../services/auth/authService.js';
 
 export async function seedAdmin(adminSeedConfig = { enabled: false }) {
   if (mongoose.connection.readyState !== 1) {
@@ -17,7 +17,7 @@ export async function seedAdmin(adminSeedConfig = { enabled: false }) {
     return { created: false };
   }
 
-  const passwordHash = await bcrypt.hash(adminSeedConfig.password, 10);
+  const passwordHash = await hashPassword(adminSeedConfig.password);
 
   await User.create({
     name: adminSeedConfig.name,

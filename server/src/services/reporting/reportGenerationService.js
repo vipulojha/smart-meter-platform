@@ -1,4 +1,5 @@
 import Dataset from '../../models/Dataset.js';
+import ParsedDataset from '../../models/ParsedDataset.js';
 import { assertCanAccessDataset, getDatasetAccessFilter } from '../datasets/datasetAccessService.js';
 import { getDatasetProfile } from '../datasets/datasetProfileService.js';
 import { compareDatasetSchemas } from '../datasets/datasetComparisonService.js';
@@ -11,6 +12,8 @@ const MAX_SCHEMA_CHANGE_ROWS = 50;
 const MAX_QUALITY_ISSUES = 20;
 const MAX_COLUMN_ROWS = 100;
 const DASHBOARD_RECENT_LIMIT = 10;
+const DASHBOARD_SCOPE_LABEL = 'all datasets available to the signed-in user';
+const DASHBOARD_WINDOW_LABEL = `the ${DASHBOARD_RECENT_LIMIT} most recent datasets`;
 
 export async function generateReport({ reportTypeId, uploadId, rightUploadId, includeVisuals = false, sheetName, viewMode, userId, role }) {
   const reportType = getReportType(reportTypeId);
@@ -274,78 +277,273 @@ function buildSchemaComparisonReport(header, comparison) {
 }
 
 async function buildDashboardSummaryReport(header, uploadId, includeVisuals, access) {
-  const selectedProfile = await getDatasetProfile(uploadId, access);
-  const uploads = await Dataset.find(getDatasetAccessFilter(access))
+  const accessFilter = await getDatasetAccessFilter(access);
+
+  // Access is established before anything is read, so a missing or forbidden
+  // dataset is reported as such rather than as an empty summary.
+  const selectedUpload = await assertCanAccessDataset(uploadId, access);
+
+  // Scope facts are counted by the database, so the summary never loads a
+  // dataset document it does not need and its cost does not grow with the
+  // number of datasets the signed-in user owns.
+  const [totalDatasets, failedUploads, totalVolume] = await Promise.all([
+    Dataset.countDocuments(accessFilter),
+    Dataset.countDocuments({ ...accessFilter, status: 'FAILED' }),
+    sumDatasetVolume(accessFilter),
+  ]);
+
+  // The summary window is bounded and served by the upload date index.
+  const windowDatasets = await Dataset.find(accessFilter)
     .sort({ uploadDate: -1, createdAt: -1 })
+    .limit(DASHBOARD_RECENT_LIMIT)
     .lean();
-  const recentUploads = uploads.slice(0, DASHBOARD_RECENT_LIMIT);
 
-  const profiles = (
-    await Promise.all(
-      recentUploads.map(async (upload) => {
-        try {
-          return await getDatasetProfile(upload._id.toString(), access);
-        } catch {
-          return null;
-        }
-      }),
-    )
-  ).filter(Boolean);
+  // The stored profiles for the window and for the selected dataset are read
+  // in one query. A dataset is never re-parsed to produce this summary.
+  const profileIds = [...new Set([
+    ...windowDatasets.map((dataset) => dataset._id.toString()),
+    selectedUpload._id.toString(),
+  ])];
+  const parsedRows = profileIds.length
+    ? await ParsedDataset.find({ uploadId: { $in: profileIds } }).lean()
+    : [];
+  const parsedByUploadId = new Map(parsedRows.map((row) => [String(row.uploadId), row]));
 
-  const totalRows = profiles.reduce((sum, profile) => sum + (profile.profile?.dataset?.totalRows ?? 0), 0);
-  const totalColumns = profiles.reduce((sum, profile) => sum + (profile.profile?.dataset?.totalColumns ?? 0), 0);
-  const totalVolume = uploads.reduce((sum, upload) => sum + (upload.size || 0), 0);
-  const failedUploads = uploads.filter((upload) => upload.status === 'FAILED').length;
+  const window = windowDatasets.map((dataset) => describeWindowDataset(dataset, parsedByUploadId.get(String(dataset._id))));
+  const processed = window.filter((entry) => entry.included);
+  const notProfiled = window.filter((entry) => !entry.included);
 
-  const parsedProfiles = profiles.filter((profile) => profile.status === 'PARSED');
-  const averageQualityScore = parsedProfiles.length
-    ? Math.round(parsedProfiles.reduce((sum, profile) => sum + (profile.profile?.dataset?.overallQualityScore ?? 0), 0) / parsedProfiles.length)
-    : 0;
-  const averageCompleteness = parsedProfiles.length
-    ? Math.round(parsedProfiles.reduce((sum, profile) => sum + (profile.profile?.dataset?.completenessPercentage ?? 0), 0) / parsedProfiles.length)
-    : 0;
+  const totalRows = processed.reduce((sum, entry) => sum + (entry.rowCount ?? 0), 0);
+  const totalColumns = processed.reduce((sum, entry) => sum + (entry.columnCount ?? 0), 0);
+  const averageQualityScore = processed.length
+    ? Math.round(processed.reduce((sum, entry) => sum + (entry.overallQualityScore ?? 0), 0) / processed.length)
+    : null;
+  const averageCompleteness = processed.length
+    ? Math.round(processed.reduce((sum, entry) => sum + (entry.completenessPercentage ?? 0), 0) / processed.length)
+    : null;
 
-  const recentDatasets = profiles.map((profile) => ({
-    uploadId: profile.uploadId,
-    originalName: profile.originalName,
-    uploadedAt: profile.uploadedAt,
-    status: profile.status,
-    rowCount: profile.profile?.dataset?.totalRows ?? 0,
-    columnCount: profile.profile?.dataset?.totalColumns ?? 0,
-    overallQualityScore: profile.profile?.dataset?.overallQualityScore ?? 0,
-  }));
+  const scope = {
+    label: DASHBOARD_SCOPE_LABEL,
+    totalDatasets,
+    storedDatasets: totalDatasets - failedUploads,
+    failedUploads,
+    totalVolume,
+    totalVolumeLabel: formatBytes(totalVolume),
+  };
+  const windowSummary = {
+    label: DASHBOARD_WINDOW_LABEL,
+    size: window.length,
+    processed: processed.length,
+    notProfiled: notProfiled.length,
+    failed: window.filter((entry) => entry.status === 'FAILED').length,
+    unavailable: window.filter((entry) => entry.status === 'UNAVAILABLE').length,
+    totalRows,
+    totalColumns,
+    averageQualityScore,
+    averageCompleteness,
+  };
+
+  const selectedParsed = parsedByUploadId.get(String(selectedUpload._id));
+  const selected = {
+    upload: selectedUpload,
+    parsed: selectedParsed?.status === 'PARSED' ? selectedParsed : null,
+    warning: selectedParsed?.status === 'PARSED'
+      ? null
+      : 'The selected dataset has no stored profile yet, so its own figures are not available.',
+  };
   const workspace = includeVisuals ? await getWorkspace(uploadId, undefined, access) : null;
   const visuals = workspace ? await Promise.all(workspace.visuals.slice(0, 8).map(async (definition) => ({
     definition,
     result: await queryAnalytics(uploadId, definition, access),
   }))) : [];
-  const selectedQuality = selectedProfile.profile?.dataset?.overallQualityScore ?? null;
+
+  const recentDatasets = window.map((entry) => ({
+    uploadId: entry.uploadId,
+    originalName: entry.originalName,
+    uploadedAt: entry.uploadedAt,
+    status: entry.status,
+    statusReason: entry.statusReason,
+    included: entry.included,
+    rowCount: entry.rowCount,
+    columnCount: entry.columnCount,
+    overallQualityScore: entry.overallQualityScore,
+  }));
+  const selectedQuality = selected.parsed?.profile?.dataset?.overallQualityScore ?? null;
+  const metrics = { scope, window: windowSummary };
+  const warnings = [
+    ...notProfiled.map((entry) => ({
+      code: 'DATASET_NOT_INCLUDED',
+      message: `${entry.originalName} could not be included in the summary figures: ${entry.statusReason}. It is excluded from the totals rather than counted as zero.`,
+    })),
+    ...(selected.warning ? [{ code: 'SELECTED_DATASET_NOT_PROFILED', message: selected.warning }] : []),
+  ];
 
   return {
     header,
     report: {
-      dataset: buildDatasetMeta(selectedProfile),
-      narrative: `The dashboard covers ${uploads.length.toLocaleString()} datasets, including ${parsedProfiles.length.toLocaleString()} parsed datasets and ${failedUploads.toLocaleString()} failed uploads. Average quality is ${averageQualityScore}% and average completeness is ${averageCompleteness}%. ${selectedProfile.originalName} has a quality score of ${selectedQuality ?? 'N/A'}%. ${visuals.length ? `${visuals.length} current saved visual${visuals.length === 1 ? '' : 's'} are included.` : 'No current visuals are included.'}`,
-      methodology: ['Dashboard totals use datasets available to the signed-in user.', 'Average quality and completeness use the most recent 10 parsed dataset profiles.', ...(visuals.length ? [`Visual summaries use the saved ${workspace.sheetName} workspace and its existing aggregation, filters, sorting, and result limits.`] : [])],
+      dataset: selected.parsed ? buildSelectedDatasetMeta(selected.upload, selected.parsed) : buildUnprofiledDatasetMeta(selected.upload),
+      narrative: buildDashboardNarrative(metrics, selected, selectedQuality, visuals.length),
+      methodology: buildDashboardMethodology(metrics, visuals.length, workspace?.sheetName),
       qualityExplanation: qualityExplanation(),
       sheetName: workspace?.sheetName ?? null,
       workspaceModifiedAt: workspace?.analysisUpdatedAt || workspace?.updatedAt || null,
       visualsIncluded: visuals.length > 0,
       visuals,
       kpis: {
-        totalDatasets: uploads.length,
-        parsedDatasets: parsedProfiles.length,
-        failedUploads,
+        totalDatasets: scope.totalDatasets,
+        storedDatasets: scope.storedDatasets,
+        parsedDatasets: windowSummary.processed,
+        failedUploads: scope.failedUploads,
         totalRows,
         totalColumns,
-        totalVolume,
-        totalVolumeLabel: formatBytes(totalVolume),
+        totalVolume: scope.totalVolume,
+        totalVolumeLabel: scope.totalVolumeLabel,
         averageQualityScore,
         averageCompleteness,
+        datasetsNotProfiled: windowSummary.notProfiled,
+        windowSize: windowSummary.size,
       },
+      population: {
+        scope: metrics.scope,
+        window: metrics.window,
+        metrics: {
+          totalDatasets: 'scope',
+          parsedDatasets: 'window',
+          failedUploads: 'scope',
+          totalRows: 'window',
+          totalColumns: 'window',
+          totalVolume: 'scope',
+          averageQualityScore: 'window',
+          averageCompleteness: 'window',
+        },
+      },
+      warnings,
       recentDatasets,
     },
   };
+}
+
+/**
+ * The population each summary figure describes. The scope is every dataset the
+ * signed-in user can see; the window is the most recent datasets, and only the
+ * ones that could be profiled contribute to the row, column and quality figures.
+ */
+function buildDashboardNarrative({ scope, window }, selected, selectedQuality, visualCount) {
+  const parts = [
+    `The dashboard covers ${scope.totalDatasets.toLocaleString()} ${scope.label}, of which ${scope.storedDatasets.toLocaleString()} were stored successfully and ${scope.failedUploads.toLocaleString()} failed to upload.`,
+    `The summary figures describe ${window.label}: ${window.processed.toLocaleString()} of ${window.size.toLocaleString()} could be profiled${window.notProfiled ? ` and ${window.notProfiled.toLocaleString()} could not be included` : ''}.`,
+  ];
+
+  if (window.processed) {
+    parts.push(`Across the ${window.processed.toLocaleString()} profiled datasets there are ${window.totalRows.toLocaleString()} rows and ${window.totalColumns.toLocaleString()} columns, with an average quality score of ${window.averageQualityScore}% and an average completeness of ${window.averageCompleteness}%.`);
+  } else {
+    parts.push('No dataset in that window could be profiled, so no row, column, or quality figure is available.');
+  }
+
+  if (selected.parsed) {
+    parts.push(`${selected.parsed.originalName ?? selected.upload.originalName} has a quality score of ${selectedQuality ?? 'N/A'}%.`);
+  }
+
+  parts.push(visualCount
+    ? `${visualCount} current saved visual${visualCount === 1 ? '' : 's'} are included.`
+    : 'No current visuals are included.');
+
+  return parts.join(' ');
+}
+
+function buildDashboardMethodology({ scope, window }, visualCount, sheetName) {
+  return [
+    `Dataset counts and upload volume describe ${scope.label}.`,
+    `Row, column, and quality figures describe ${window.label}, and only the datasets that could be profiled contribute to them.`,
+    'A dataset that failed to upload or could not be parsed is reported as failed and is excluded from the totals and averages rather than counted as zero.',
+    'Figures are read from stored dataset profiles. No dataset is re-parsed to produce this summary.',
+    ...(visualCount ? [`Visual summaries use the saved ${sheetName} workspace and its existing aggregation, filters, sorting, and result limits.`] : []),
+  ];
+}
+
+/**
+ * Describes one dataset in the summary window.
+ *
+ * A dataset that could not be profiled keeps a null measurement: it is never
+ * reported as zero rows and never silently dropped from the summary.
+ */
+function describeWindowDataset(dataset, parsed) {
+  const base = {
+    uploadId: dataset._id.toString(),
+    originalName: dataset.originalName,
+    uploadedAt: dataset.uploadDate,
+    status: 'UNAVAILABLE',
+    statusReason: null,
+    included: false,
+    rowCount: null,
+    columnCount: null,
+    overallQualityScore: null,
+    completenessPercentage: null,
+  };
+
+  if (dataset.status === 'FAILED') {
+    return { ...base, status: 'FAILED', statusReason: 'the upload failed and the dataset was never stored' };
+  }
+  if (!parsed) {
+    return { ...base, statusReason: 'no stored profile is available for this dataset yet' };
+  }
+  if (parsed.status !== 'PARSED') {
+    return { ...base, status: 'FAILED', statusReason: parsed.errorMessage || 'the dataset could not be parsed' };
+  }
+
+  const profile = parsed.profile?.dataset || {};
+  return {
+    ...base,
+    status: 'PARSED',
+    included: true,
+    rowCount: profile.totalRows ?? parsed.rowCount ?? 0,
+    columnCount: profile.totalColumns ?? parsed.columnCount ?? 0,
+    overallQualityScore: profile.overallQualityScore ?? null,
+    completenessPercentage: profile.completenessPercentage ?? null,
+  };
+}
+
+/**
+ * The selected dataset described from its stored profile. The summary reads
+ * stored metadata; it never re-parses a file to describe a dataset.
+ */
+function buildSelectedDatasetMeta(upload, parsed) {
+  return {
+    uploadId: upload._id.toString(),
+    originalName: upload.originalName,
+    uploadedAt: upload.uploadDate,
+    parserType: parsed.parserType ?? null,
+    parserVersion: parsed.parserVersion ?? null,
+    status: parsed.status,
+    rowCount: parsed.profile?.dataset?.totalRows ?? parsed.rowCount ?? 0,
+    columnCount: parsed.profile?.dataset?.totalColumns ?? parsed.columnCount ?? 0,
+    fileSize: parsed.profile?.dataset?.fileSize ?? upload.size ?? 0,
+    parsedAt: parsed.parsedAt || null,
+  };
+}
+
+function buildUnprofiledDatasetMeta(upload) {
+  return {
+    uploadId: upload._id.toString(),
+    originalName: upload.originalName,
+    uploadedAt: upload.uploadDate,
+    parserType: null,
+    parserVersion: null,
+    status: upload.status,
+    rowCount: null,
+    columnCount: null,
+    fileSize: upload.size ?? 0,
+    parsedAt: null,
+  };
+}
+
+/** The total stored size of the datasets in scope, summed by the database. */
+async function sumDatasetVolume(filter) {
+  const [result] = await Dataset.aggregate([
+    { $match: filter },
+    { $group: { _id: null, total: { $sum: '$size' } } },
+  ]);
+  return result?.total ?? 0;
 }
 
 function describeFields(fields, type) {

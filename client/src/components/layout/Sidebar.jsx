@@ -1,9 +1,10 @@
 import { NavLink } from 'react-router-dom';
-import { getStoredAuthUser } from '../../services/authService';
+import { PERMISSIONS, can } from '../../services/permissions';
 
 const operationalItems = [
   { to: '/dashboard', label: 'Dashboard', icon: 'grid_view' },
   { to: '/upload', label: 'Datasets', icon: 'database' },
+  { to: '/upload/combine', label: 'Combine', icon: 'merge', permission: PERMISSIONS.DATASETS_CREATE },
   { to: '/analytics', label: 'Analytics', icon: 'monitoring' },
   { to: '/reports', label: 'Reports', icon: 'summarize' },
 ];
@@ -11,13 +12,14 @@ const operationalItems = [
 const systemItems = [
   { to: '/notifications', label: 'Notifications', icon: 'notifications' },
   { to: '/settings', label: 'Settings', icon: 'settings' },
-  { to: '/audit-logs', label: 'Audit Logs', icon: 'history', adminOnly: true },
-  { to: '/users', label: 'Users', icon: 'group', adminOnly: true },
+  { to: '/audit-logs', label: 'Audit Logs', icon: 'history', permission: PERMISSIONS.AUDIT_READ },
+  { to: '/users', label: 'Users', icon: 'group', permission: PERMISSIONS.USERS_MANAGE },
 ];
 
 export default function Sidebar({ collapsed, onCollapseToggle }) {
-  const isAdmin = getStoredAuthUser()?.role === 'ADMIN';
-  const visibleSystemItems = systemItems.filter((item) => !item.adminOnly || isAdmin);
+  const isVisible = (item) => !item.permission || can(item.permission);
+  const visibleOperationalItems = operationalItems.filter(isVisible);
+  const visibleSystemItems = systemItems.filter(isVisible);
 
   return (
     <aside
@@ -29,7 +31,7 @@ export default function Sidebar({ collapsed, onCollapseToggle }) {
       {/* Brand Header */}
       <div className="mb-4 flex h-12 items-center justify-between border-b border-outline-variant/20 px-2 pb-3">
         <div className="flex items-center gap-2.5 overflow-hidden">
-          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-primary text-white shadow-xs">
+          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-content shadow-xs">
             <span className="material-symbols-outlined text-[18px]" aria-hidden="true">electric_meter</span>
           </div>
           {!collapsed ? (
@@ -60,7 +62,7 @@ export default function Sidebar({ collapsed, onCollapseToggle }) {
           </div>
         ) : null}
         <nav className="flex flex-col gap-1" aria-label="Operational navigation">
-          {operationalItems.map((item) => (
+          {visibleOperationalItems.map((item) => (
             <NavLink
               key={item.to}
               to={item.to}
@@ -70,7 +72,7 @@ export default function Sidebar({ collapsed, onCollapseToggle }) {
                   'flex h-9 items-center rounded-lg px-2.5 text-xs transition-colors',
                   collapsed ? 'justify-center' : 'gap-2.5',
                   isActive
-                    ? 'bg-primary-container text-white font-semibold shadow-sm'
+                    ? 'bg-primary-container text-on-primary-container font-semibold shadow-sm'
                     : 'text-on-surface-variant hover:bg-surface-container-low hover:text-on-surface font-medium',
                 ].join(' ')
               }
@@ -99,7 +101,7 @@ export default function Sidebar({ collapsed, onCollapseToggle }) {
                     'flex h-9 items-center rounded-lg px-2.5 text-xs transition-colors',
                     collapsed ? 'justify-center' : 'gap-2.5',
                     isActive
-                      ? 'bg-primary-container text-white font-semibold shadow-sm'
+                      ? 'bg-primary-container text-on-primary-container font-semibold shadow-sm'
                       : 'text-on-surface-variant hover:bg-surface-container-low hover:text-on-surface font-medium',
                   ].join(' ')
                 }

@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { fetchUnreadNotificationCount } from '../../services/notificationService';
+import { useNotificationCount } from '../../hooks/useNotificationCount';
 import { getStoredAuthUser, logout } from '../../services/authService';
+import { PERMISSIONS, can } from '../../services/permissions';
 import Badge from '../ui/Badge';
 
 function roleVariant(role) {
@@ -12,34 +13,12 @@ function roleVariant(role) {
 }
 
 export default function Topbar({ onMenuClick, onCollapseToggle, theme, onThemeToggle }) {
-  const [unreadCount, setUnreadCount] = useState(0);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const menuRef = useRef(null);
   const navigate = useNavigate();
   const user = getStoredAuthUser();
 
-  useEffect(() => {
-    let active = true;
-
-    async function loadUnreadCount() {
-      try {
-        const count = await fetchUnreadNotificationCount();
-        if (active) {
-          setUnreadCount(count);
-        }
-      } catch {
-        if (active) {
-          setUnreadCount(0);
-        }
-      }
-    }
-
-    loadUnreadCount();
-
-    return () => {
-      active = false;
-    };
-  }, []);
+  const { unreadCount } = useNotificationCount();
 
   // Close account menu on click outside or Escape
   useEffect(() => {
@@ -98,7 +77,7 @@ export default function Topbar({ onMenuClick, onCollapseToggle, theme, onThemeTo
             <span className="material-symbols-outlined text-[16px] text-primary" aria-hidden="true">bolt</span>
             <span className="font-semibold text-on-surface hidden sm:inline">Operations workspace</span>
             <span className="text-outline hidden sm:inline">•</span>
-            <span className="font-mono text-[11px] text-on-surface-variant hidden md:inline">Grid Analytics</span>
+            <span className="text-on-surface-variant hidden md:inline">Grid Analytics</span>
           </div>
         </div>
 
@@ -113,7 +92,7 @@ export default function Topbar({ onMenuClick, onCollapseToggle, theme, onThemeTo
             <span className="material-symbols-outlined text-[18px]" aria-hidden="true">notifications</span>
             <span className="hidden sm:inline">Alerts</span>
             {unreadCount > 0 ? (
-              <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-error px-1 font-mono text-[10px] font-bold text-white">
+              <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-error px-1 font-mono text-[10px] font-bold text-error-content">
                 {unreadCount > 99 ? '99+' : unreadCount}
               </span>
             ) : null}
@@ -165,11 +144,11 @@ export default function Topbar({ onMenuClick, onCollapseToggle, theme, onThemeTo
             {accountMenuOpen ? (
               <div
                 role="menu"
-                className="absolute right-0 top-full mt-2 w-64 rounded-xl border border-outline-variant/40 bg-surface-container-lowest p-2 shadow-lg z-50 animate-in fade-in zoom-in-95 duration-100"
+                className="absolute right-0 top-full mt-2 w-64 rounded-xl border border-outline-variant/40 bg-surface-container-lowest p-2 shadow-lg z-50 page-enter"
               >
                 {/* Account Header */}
                 <div className="flex items-start gap-3 p-2.5 border-b border-outline-variant/20 mb-1">
-                  <div className="flex h-9 w-9 items-center justify-center rounded-full bg-primary/15 text-primary text-sm font-bold ring-1 ring-primary/25 flex-shrink-0">
+                  <div className="flex h-9 w-9 items-center justify-center rounded-full bg-primary/15 text-primary text-sm font-bold ring-1 ring-primary/25">
                     {(user?.name || user?.email || 'U').charAt(0).toUpperCase()}
                   </div>
                   <div className="flex flex-col min-w-0">
@@ -198,7 +177,7 @@ export default function Topbar({ onMenuClick, onCollapseToggle, theme, onThemeTo
                     <span className="material-symbols-outlined text-[16px] text-on-surface-variant">dashboard</span>
                     <span>Dashboard</span>
                   </Link>
-                  {user?.role === 'ADMIN' ? (
+                  {can(PERMISSIONS.USERS_MANAGE, user) ? (
                     <>
                       <Link
                         to="/users"
@@ -255,7 +234,7 @@ export default function Topbar({ onMenuClick, onCollapseToggle, theme, onThemeTo
             aria-label="Sign out of your account"
             title="Sign out"
           >
-            <span className="material-symbols-outlined text-[16px] text-on-surface-variant" aria-hidden="true">logout</span>
+            <span className="material-symbols-outlined text-[18px] text-on-surface-variant" aria-hidden="true">logout</span>
             <span className="hidden sm:inline">Sign out</span>
           </button>
         </div>

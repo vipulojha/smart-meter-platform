@@ -1,6 +1,7 @@
 import { loginUser, registerUser, requestPasswordReset, resetPasswordWithToken } from '../../services/auth/authService.js';
 import { buildAuditContext, createAuditLog } from '../../services/audit/auditLogService.js';
 import { sendErrorResponse } from '../../middleware/errorHandler.js';
+import { permissionsForRole } from '../../config/permissions.js';
 import { createPasswordResetEmailService } from '../../services/auth/passwordResetEmailService.js';
 import { createLogger } from '../../utils/logger.js';
 
@@ -17,9 +18,21 @@ export function createAuthController(authConfig) {
     clientUrl: authConfig.clientUrl,
   });
   const logger = createLogger({ nodeEnv: authConfig.nodeEnv });
+  // Absent in older configs and tests, so only an explicit false turns it off.
+  const registrationEnabled = authConfig.registrationEnabled !== false;
 
   return {
+    options(_req, res) {
+      return res.status(200).json({ registrationEnabled });
+    },
+
     async register(req, res, next) {
+      if (!registrationEnabled) {
+        const error = new Error('Account registration is turned off. Ask your administrator to create an account for you.');
+        error.statusCode = 403;
+        error.errorCode = 'REGISTRATION_DISABLED';
+        return sendErrorResponse(res, error);
+      }
       try {
         const user = await registerUser(req.body ?? {});
         return res.status(201).json({ user, message: 'Account created successfully. Please sign in.' });
@@ -77,6 +90,7 @@ export function createAuthController(authConfig) {
             email: req.user.email,
             role: req.user.role,
             status: req.user.status,
+            permissions: permissionsForRole(req.user.role),
           },
         });
       } catch (error) {

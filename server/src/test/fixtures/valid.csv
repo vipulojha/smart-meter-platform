@@ -1,4 +1,4 @@
 meter_id,reading,status
-M-001,12.5,active
-M-002,,active
-M-002,,active
+SYN-001,12.5,active
+SYN-002,,active
+SYN-002,,active

@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import mongoose from 'mongoose';
 import User from '../../models/User.js';
 import { hashPassword } from '../auth/authService.js';
@@ -5,6 +6,22 @@ import { hashPassword } from '../auth/authService.js';
 const VALID_ROLES = new Set(['ADMIN', 'MANAGER', 'ANALYST', 'VIEWER']);
 const VALID_STATUSES = new Set(['ACTIVE', 'DISABLED']);
 const PASSWORD_MIN_LENGTH = 8;
+// bcrypt only uses the first 72 bytes; longer passwords would be silently truncated.
+const PASSWORD_MAX_BYTES = 72;
+// RFC 5321 limit for a forward path.
+const EMAIL_MAX_LENGTH = 254;
+// eslint-disable-next-line no-control-regex -- matching control characters is the point.
+const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
+
+/** The one password rule every hashing path shares. */
+export function assertAcceptablePassword(password) {
+  if (typeof password !== 'string' || password.length < PASSWORD_MIN_LENGTH) {
+    throw createHttpError(400, `Password must be at least ${PASSWORD_MIN_LENGTH} characters.`);
+  }
+  if (Buffer.byteLength(password, 'utf8') > PASSWORD_MAX_BYTES) {
+    throw createHttpError(400, `Password must be no more than ${PASSWORD_MAX_BYTES} UTF-8 bytes.`);
+  }
+}
 
 export async function listUsers() {
   const users = await User.find().sort({ createdAt: -1 }).lean();
@@ -61,8 +78,19 @@ export async function updateUser({ userId, currentUserId, name, role, status }) 
     await assertAnotherActiveAdmin(user._id);
   }
 
+  const removesActiveAdmin = user.role === 'ADMIN' && user.status === 'ACTIVE'
+    && ((updates.role && updates.role !== 'ADMIN') || (updates.status && updates.status !== 'ACTIVE'));
+  const previous = { role: user.role, status: user.status };
+
   Object.assign(user, updates);
   await user.save();
+
+  // The pre-check above can race (two admins demoting each other at once), so
+  // re-verify after the write and undo it if no active administrator remains.
+  if (removesActiveAdmin && (await User.countDocuments({ role: 'ADMIN', status: 'ACTIVE' })) < 1) {
+    await User.updateOne({ _id: user._id }, { $set: previous });
+    throw createHttpError(400, 'At least one active administrator is required.');
+  }
 
   return serializeUser(user);
 }
@@ -73,16 +101,15 @@ export async function resetUserPassword({ userId, password }) {
   }
 
   const normalizedPassword = String(password || '');
-  if (normalizedPassword.length < PASSWORD_MIN_LENGTH) {
-    throw createHttpError(400, `Password must be at least ${PASSWORD_MIN_LENGTH} characters.`);
-  }
+  assertAcceptablePassword(normalizedPassword);
 
-  const user = await User.findById(userId).select('+passwordHash');
+  const user = await User.findById(userId).select('+passwordHash +tokenVersion');
   if (!user) {
     throw createHttpError(404, 'User not found.');
   }
 
   user.passwordHash = await hashPassword(normalizedPassword);
+  user.tokenVersion = (user.tokenVersion || 0) + 1;
   await user.save();
 
   return serializeUser(user);
@@ -105,9 +132,7 @@ function validateCreatePayload({ name, email, password, role, status }) {
     throw createHttpError(400, 'A valid email is required.');
   }
 
-  if (payload.password.length < PASSWORD_MIN_LENGTH) {
-    throw createHttpError(400, `Password must be at least ${PASSWORD_MIN_LENGTH} characters.`);
-  }
+  assertAcceptablePassword(payload.password);
 
   return payload;
 }
@@ -139,11 +164,16 @@ function validateUpdatePayload({ name, role, status }) {
 }
 
 function normalizeName(value) {
-  return String(value || '').trim().slice(0, 120);
+  const name = String(value || '').trim();
+  if (CONTROL_CHARACTERS.test(name)) {
+    throw createHttpError(400, 'Name must not contain control characters.');
+  }
+  return name.slice(0, 120);
 }
 
 function normalizeEmail(value) {
   const email = String(value || '').trim().toLowerCase();
+  if (email.length > EMAIL_MAX_LENGTH || CONTROL_CHARACTERS.test(email)) return '';
   const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
   return emailPattern.test(email) ? email : '';
 }

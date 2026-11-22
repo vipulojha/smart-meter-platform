@@ -1,16 +1,21 @@
 import dotenv from 'dotenv';
-import { validateEnv } from './config/env.js';
+import { applyPackagedRuntimeDefaults, validateEnv } from './config/env.js';
 import {
   connectDatabaseWithRetry,
   startInMemoryDatabase,
   disconnectDatabase,
 } from './config/db.js';
 import { createApp } from './app.js';
+import { startHttpServer } from './httpServer.js';
 import { seedAdmin } from './scripts/seedAdmin.js';
 import { ensureUploadDirectory } from './services/upload/uploadService.js';
 import { createLogger } from './utils/logger.js';
 
-dotenv.config();
+// A packaged install is configured only by its launcher; a stray .env in the
+// working directory must not be able to change it.
+if (process.env.PACKAGED_MODE !== 'true') {
+  dotenv.config();
+}
 
 let env;
 try {
@@ -19,6 +24,7 @@ try {
   createLogger().error('Invalid server environment', { error });
   process.exit(1);
 }
+applyPackagedRuntimeDefaults(env);
 const logger = createLogger({ nodeEnv: env.nodeEnv });
 const app = createApp(env);
 
@@ -44,9 +50,15 @@ try {
   process.exit(1);
 }
 
-const server = app.listen(env.port, () => {
-  logger.info('Server started', { port: env.port });
-});
+let server;
+try {
+  server = await startHttpServer(app, { port: env.port, host: env.host });
+  logger.info('Server started', { port: env.port, host: env.host ?? 'all interfaces' });
+} catch (error) {
+  logger.error('Failed to start HTTP listener', { error });
+  await disconnectDatabase().catch(() => {});
+  process.exit(1);
+}
 
 let isShuttingDown = false;
 
@@ -83,9 +95,12 @@ async function shutdown(signal, exitCode = 0) {
   };
 
   if (server && server.listening) {
+    // Stop accepting connections; in-flight requests finish (bounded by the
+    // force-exit timer) while idle keep-alive sockets are released at once.
     server.close(() => {
       finish();
     });
+    server.closeIdleConnections();
   } else {
     await finish();
   }
@@ -94,6 +109,19 @@ async function shutdown(signal, exitCode = 0) {
 // Registered once at startup â€” required for a leak-free process lifecycle.
 process.on('SIGINT', () => shutdown('SIGINT'));
 process.on('SIGTERM', () => shutdown('SIGTERM'));
+// Windows: closing the console window raises SIGHUP; Ctrl+Break raises SIGBREAK.
+process.on('SIGHUP', () => shutdown('SIGHUP'));
+process.on('SIGBREAK', () => shutdown('SIGBREAK'));
+
+// Started by the portable launcher over an IPC channel: it asks for a graceful
+// shutdown with a message (Windows has no catchable SIGTERM between processes),
+// and if the launcher itself dies the channel closes and the server stops too.
+if (typeof process.send === 'function') {
+  process.on('message', (message) => {
+    if (message?.type === 'shutdown') shutdown('launcher-request');
+  });
+  process.on('disconnect', () => shutdown('launcher-disconnected'));
+}
 
 // The process is in an undefined state; log and shut down cleanly instead of
 // leaving the HTTP server sockets or DB connection open.

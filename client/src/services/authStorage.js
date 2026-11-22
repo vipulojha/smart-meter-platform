@@ -1,21 +1,50 @@
 const AUTH_TOKEN_KEY = 'smart-meter-platform.auth.token';
 const AUTH_USER_KEY = 'smart-meter-platform.auth.user';
 
+function persistentStore() {
+  return window.localStorage;
+}
+
+function sessionStore() {
+  return window.sessionStorage;
+}
+
+function readFromStores(key) {
+  return persistentStore().getItem(key) ?? sessionStore().getItem(key);
+}
+
+function writeToStores(key, value, persistent) {
+  const target = persistent ? persistentStore() : sessionStore();
+  const other = persistent ? sessionStore() : persistentStore();
+  other.removeItem(key);
+  target.setItem(key, value);
+}
+
+function removeFromStores(key) {
+  persistentStore().removeItem(key);
+  sessionStore().removeItem(key);
+}
+
 export const authStorage = {
   getToken() {
-    return window.localStorage.getItem(AUTH_TOKEN_KEY);
+    return readFromStores(AUTH_TOKEN_KEY);
   },
 
-  setToken(token) {
-    window.localStorage.setItem(AUTH_TOKEN_KEY, token);
+  setToken(token, { persistent = true } = {}) {
+    writeToStores(AUTH_TOKEN_KEY, token, persistent);
   },
 
   clearToken() {
-    window.localStorage.removeItem(AUTH_TOKEN_KEY);
+    removeFromStores(AUTH_TOKEN_KEY);
+  },
+
+  /** True when the current token was stored by a "remember me" session. */
+  isPersistentSession() {
+    return persistentStore().getItem(AUTH_TOKEN_KEY) !== null;
   },
 
   getUser() {
-    const raw = window.localStorage.getItem(AUTH_USER_KEY);
+    const raw = readFromStores(AUTH_USER_KEY);
     if (!raw) return null;
 
     try {
@@ -25,16 +54,16 @@ export const authStorage = {
     }
   },
 
-  setUser(user) {
-    window.localStorage.setItem(AUTH_USER_KEY, JSON.stringify(user));
+  setUser(user, { persistent = true } = {}) {
+    writeToStores(AUTH_USER_KEY, JSON.stringify(user), persistent);
   },
 
   clearUser() {
-    window.localStorage.removeItem(AUTH_USER_KEY);
+    removeFromStores(AUTH_USER_KEY);
   },
 
   clearAll() {
-    window.localStorage.removeItem(AUTH_TOKEN_KEY);
-    window.localStorage.removeItem(AUTH_USER_KEY);
+    removeFromStores(AUTH_TOKEN_KEY);
+    removeFromStores(AUTH_USER_KEY);
   },
 };

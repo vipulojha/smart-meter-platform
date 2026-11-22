@@ -344,14 +344,14 @@ describe('bounded owner-scoped meter drilldown', () => {
     // Bounded pagination: 3 observed meters over 2 pages.
     expect(body.pagination).toMatchObject({ page: 1, pageSize: 2, total: 3, totalPages: 2, hasMore: true, maxPageSize: 200 });
     expect(body.items).toHaveLength(2);
-    expect(body.items.map((item) => item.meterId)).toEqual(['MTR001', 'MTR002']);
+    expect(body.items.map((item) => item.meterId)).toEqual(['SYN-101', 'SYN-102']);
 
     const lastPage = await request(app)
       .get(`/api/analytics/${uploadId}/meter-drilldown?page=2&pageSize=2`)
       .set('Authorization', `Bearer ${token}`)
       .expect(200);
     expect(lastPage.body.data.pagination.hasMore).toBe(false);
-    expect(lastPage.body.data.items.map((item) => item.meterId)).toEqual(['MTR003']);
+    expect(lastPage.body.data.items.map((item) => item.meterId)).toEqual(['SYN-103']);
   });
 
   it('clamps hostile page parameters instead of returning an unbounded payload', async () => {
@@ -377,11 +377,11 @@ describe('bounded owner-scoped meter drilldown', () => {
       .set('Authorization', `Bearer ${token}`)
       .expect(200);
     expect(sovStuck.body.data.pagination.total).toBe(1);
-    expect(sovStuck.body.data.items[0].meterId).toBe('MTR002');
+    expect(sovStuck.body.data.items[0].meterId).toBe('SYN-102');
     expect(sovStuck.body.data.items[0].flagCodes).toContain('sov_stuck');
 
     const searched = await request(app)
-      .get(`/api/analytics/${uploadId}/meter-drilldown?search=mtr003`)
+      .get(`/api/analytics/${uploadId}/meter-drilldown?search=syn-103`)
       .set('Authorization', `Bearer ${token}`)
       .expect(200);
     expect(searched.body.data.pagination.total).toBe(1);
@@ -463,7 +463,7 @@ describe('bounded owner-scoped meter drilldown', () => {
     const forbidden = await request(app)
       .get(`/api/analytics/${uploadId}/meter-drilldown`)
       .set('Authorization', `Bearer ${login.body.token}`)
-      .expect(403);
+      .expect(404);
     expect(forbidden.body.data).toBeUndefined();
 
     const allowed = await request(app)

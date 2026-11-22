@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { getApiErrorMessage } from '../services/apiClient';
 import { fetchUploads } from '../services/uploadService';
 import { fetchDatasetRecommendations } from '../services/recommendationService';
+import { useNavigate } from 'react-router-dom';
 import Section from '../components/ui/Section';
 import Card, { CardBody, CardHeader } from '../components/ui/Card';
 import PageHeader from '../components/ui/PageHeader';
@@ -33,6 +34,7 @@ function formatDateTime(value) {
 }
 
 export default function RecommendationsPage() {
+  const navigate = useNavigate();
   const [uploads, setUploads] = useState([]);
   const [selectedUploadId, setSelectedUploadId] = useState('');
   const [recommendations, setRecommendations] = useState(null);
@@ -112,7 +114,7 @@ export default function RecommendationsPage() {
     <Section className="space-y-6">
       <PageHeader
         title="Recommendations"
-        subtitle="Generate profile-driven recommendations from existing quality, schema, and anomaly signals."
+        subtitle="Get suggestions based on data quality, column changes, and unusual values."
       />
 
       {errorMessage ? (
@@ -163,7 +165,7 @@ export default function RecommendationsPage() {
               title="No datasets available"
               description="Upload and profile a dataset before generating recommendations."
               actionLabel="Go to Upload"
-              onAction={() => window.location.assign('/upload')}
+              onAction={() => navigate('/upload')}
             />
           )}
         </CardBody>

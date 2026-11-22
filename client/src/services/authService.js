@@ -1,17 +1,25 @@
 import { authStorage } from './authStorage';
 import { apiClient } from './apiClient';
 
+/** Public sign-in options; registration is off in packaged installs. */
+export async function fetchAuthOptions() {
+  const response = await apiClient.get('/api/auth/options');
+  return response.data;
+}
+
 export async function register({ name, email, password }) {
   const response = await apiClient.post('/api/auth/register', { name, email, password });
   return response.data;
 }
 
-export async function login({ email, password }) {
+export async function login({ email, password, rememberMe = true }) {
   const response = await apiClient.post('/api/auth/login', { email, password });
   const { token, user } = response.data;
 
-  authStorage.setToken(token);
-  authStorage.setUser(user);
+  // "Remember me" selects where the session lives: persistent localStorage
+  // when checked, sessionStorage (cleared when the tab closes) when not.
+  authStorage.setToken(token, { persistent: rememberMe });
+  authStorage.setUser(user, { persistent: rememberMe });
 
   return { token, user };
 }
@@ -32,7 +40,9 @@ export async function getCurrentUser() {
 
   const response = await apiClient.get('/api/auth/me');
   const user = response.data.user;
-  authStorage.setUser(user);
+  // Keep the cached profile in the same store as the token so a session-only
+  // sign-in does not leave a persistent user record behind.
+  authStorage.setUser(user, { persistent: authStorage.isPersistentSession() });
   return user;
 }
 

@@ -43,33 +43,22 @@ export default function ForgotPasswordPage() {
   return (
     <AuthCard>
       <div className="space-y-6">
-        <AuthHeader
-          title="Reset your password"
-          description="Enter your registered work email or username to receive password recovery instructions."
-        />
+        <AuthHeader title="Reset your password" description="Enter your registered work email or username to receive password recovery instructions." />
 
         {errorMessage ? (
-          <div
-            role="alert"
-            className="flex items-center gap-3 rounded-xl border border-rose-200 bg-rose-50/80 p-4 text-xs text-rose-800 dark:border-rose-900/50 dark:bg-rose-950/30 dark:text-rose-300"
-          >
-            <span className="material-symbols-outlined text-rose-600 text-lg">error</span>
+          <div role="alert" className="flex items-start gap-3 rounded-xl border border-error/30 bg-error/10 p-4 text-sm text-error">
+            <span className="material-symbols-outlined text-error text-lg mt-0.5">error</span>
             <span>{errorMessage}</span>
           </div>
         ) : null}
 
         {submitted ? (
           <div className="space-y-6">
-            <div
-              role="status"
-              className="flex items-start gap-3 rounded-xl border border-emerald-200 bg-emerald-50/80 p-4 text-xs text-emerald-900 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-200"
-            >
-              <span className="material-symbols-outlined text-emerald-600 text-lg mt-0.5">
-                mark_email_read
-              </span>
+            <div role="status" className="flex items-start gap-3 rounded-xl border border-success/30 bg-success/10 p-4 text-sm text-success">
+              <span className="material-symbols-outlined text-success text-lg mt-0.5">mark_email_read</span>
               <div className="space-y-1">
-                <p className="font-semibold">Instructions Dispatched</p>
-                <p className="text-emerald-800 dark:text-emerald-300 leading-relaxed">
+                <p className="font-semibold">Instructions dispatched.</p>
+                <p className="text-success leading-relaxed">
                   If an account exists for this address, password reset instructions have been generated.
                 </p>
               </div>
@@ -94,21 +83,12 @@ export default function ForgotPasswordPage() {
               helperText="We will generate a single-use verification link if the account is active."
             />
 
-            <Button
-              type="submit"
-              variant="primary"
-              className="w-full"
-              loading={loading}
-              disabled={loading || !email.trim()}
-            >
+            <Button type="submit" variant="primary" className="w-full" loading={loading} disabled={loading || !email.trim()}>
               {loading ? 'Sending instructions…' : 'Send reset instructions'}
             </Button>
 
             <div className="text-center pt-2">
-              <Link
-                to="/login"
-                className="text-xs font-semibold text-on-surface-variant hover:text-primary transition-colors inline-flex items-center gap-1"
-              >
+              <Link to="/login" className="text-xs font-semibold text-on-surface-variant hover:text-primary transition-colors inline-flex items-center gap-1">
                 <span className="material-symbols-outlined text-[14px]">arrow_back</span>
                 <span>Back to sign in</span>
               </Link>

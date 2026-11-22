@@ -10,6 +10,8 @@ import EmptyState from '../components/ui/EmptyState';
 import Button from '../components/ui/Button';
 import PageHeader from '../components/ui/PageHeader';
 import DatasetWorkflow from '../components/datasets/DatasetWorkflow';
+import DatasetLineage from '../components/datasets/DatasetLineage';
+import DatasetSharing from '../components/datasets/DatasetSharing';
 
 export default function DatasetPreviewPage() {
   const { uploadId } = useParams();
@@ -29,7 +31,7 @@ export default function DatasetPreviewPage() {
         }
       } catch (error) {
         if (active) {
-          setErrorMessage(getApiErrorMessage(error, 'Unable to load dataset preview.'));
+          setErrorMessage(getApiErrorMessage(error, 'We couldn’t open this dataset. Try again.'));
         }
       } finally {
         if (active) {
@@ -57,7 +59,7 @@ export default function DatasetPreviewPage() {
     <Section className="space-y-6">
       <PageHeader
         title="Dataset preview"
-        subtitle={`Bounded row sample for ${preview?.originalName || 'the selected dataset'}.`}
+        subtitle={`A sample of rows from ${preview?.originalName || 'the selected dataset'}.`}
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <Button as={Link} to={`/analytics/dashboard?dataset=${uploadId}${preview?.sheetName ? `&sheet=${encodeURIComponent(preview.sheetName)}` : ''}`} variant="primary" size="sm" className="flex items-center gap-1.5 font-semibold shadow-xs">
@@ -65,7 +67,7 @@ export default function DatasetPreviewPage() {
               <span>Generate Dashboard</span>
             </Button>
             <Button as={Link} to={`/upload/${uploadId}/schema`} variant="outline" size="sm">
-              View schema
+            View columns
             </Button>
             <Button as={Link} to={`/upload/compare?leftUploadId=${uploadId}`} variant="outline" size="sm">
               Compare
@@ -124,20 +126,24 @@ export default function DatasetPreviewPage() {
             </Card>
             <Card>
               <CardHeader>
-                <span className="text-[10px] font-semibold uppercase tracking-wider text-base-content/50">Validation</span>
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-base-content/50">Data checks</span>
                 <div>
                   <Badge variant={validationIssues.length ? 'warning' : 'success'} className="badge-outline">
-                    {validationIssues.length ? `${validationIssues.length} issues` : 'Valid sample'}
+                    {validationIssues.length ? `${validationIssues.length} items to review` : 'No issues found'}
                   </Badge>
                 </div>
               </CardHeader>
             </Card>
           </div>
 
+          <DatasetLineage uploadId={uploadId} />
+
+          <DatasetSharing uploadId={uploadId} />
+
           {validationIssues.length > 0 && (
             <Card>
               <CardHeader>
-                <h3 className="text-sm font-semibold text-base-content">Validation warnings</h3>
+                <h3 className="text-sm font-semibold text-base-content">Items to review</h3>
               </CardHeader>
               <CardBody>
                 <ul className="space-y-1 text-xs text-base-content/70">
@@ -155,13 +161,13 @@ export default function DatasetPreviewPage() {
           <Card>
             <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 pb-3">
               <div>
-                <h3 className="text-base font-semibold text-base-content">Preview rows</h3>
-                <p className="text-xs text-base-content/60">Bounded memory-safe sample for layout and data integrity inspection.</p>
+                <h3 className="text-base font-semibold text-base-content">Sample rows</h3>
+                <p className="text-xs text-base-content/60">A sample of the rows in your dataset.</p>
               </div>
               <Badge variant="info">
                 {preview.sampling?.sampled
-                  ? `Showing sample: ${preview.sampling.sampleSize.toLocaleString()} of ${preview.sampling.totalRows.toLocaleString()} rows`
-                  : `Showing all ${preview.previewRows.length.toLocaleString()} rows`}
+                  ? `Showing ${(preview.sampling.sampleSize ?? 0).toLocaleString()} of ${(preview.sampling.totalRows ?? 0).toLocaleString()} rows`
+                  : `Showing all ${(preview.previewRows?.length ?? 0).toLocaleString()} rows`}
               </Badge>
             </CardHeader>
             <CardBody className="p-4 pt-0">
@@ -169,7 +175,7 @@ export default function DatasetPreviewPage() {
                 columns={previewColumns}
                 rows={preview.previewRows}
                 emptyTitle="No preview rows available"
-                emptyDescription="The parser did not return any rows to preview."
+                emptyDescription="No rows were available to show. Check that the file contains data."
               />
             </CardBody>
           </Card>

@@ -17,13 +17,17 @@ export default function UploadEmptyState({ onBrowse, loading = false }) {
       </div>
       <p className="text-base font-semibold text-base-content">No datasets yet</p>
       <p className="max-w-md mx-auto text-xs text-base-content/60 leading-normal">
-        Upload your first CSV or Excel file to start reviewing schema, profiling, and analytics insights.
+        {onBrowse
+          ? 'Upload your first CSV or Excel file to review its columns, check data quality, and explore useful insights.'
+          : 'Datasets that others share with you will appear here.'}
       </p>
-      <div className="pt-2">
-        <Button variant="primary" size="sm" onClick={onBrowse}>
-          Browse files
-        </Button>
-      </div>
+      {onBrowse ? (
+        <div className="pt-2">
+          <Button variant="primary" size="sm" onClick={onBrowse}>
+            Browse files
+          </Button>
+        </div>
+      ) : null}
     </div>
   );
 }

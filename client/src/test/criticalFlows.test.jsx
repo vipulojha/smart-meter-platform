@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from 'react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import LoginPage from '../pages/auth/LoginPage';
@@ -10,12 +10,13 @@ import UploadPage from '../pages/UploadPage';
 import DatasetPreviewPage from '../pages/DatasetPreviewPage';
 import DatasetSchemaPage from '../pages/DatasetSchemaPage';
 import DatasetComparePage from '../pages/DatasetComparePage';
+import CombinePage from '../pages/CombinePage';
 import DatasetProfilePage from '../pages/DatasetProfilePage';
 import DashboardPage from '../pages/DashboardPage';
 import AnalyticsPage from '../pages/AnalyticsPage';
 import ReportsPage from '../pages/ReportsPage';
 import ErrorBoundary from '../components/error/ErrorBoundary';
-import AdminRoute from '../components/auth/AdminRoute';
+import PermissionRoute from '../components/auth/PermissionRoute';
 import UsersPage from '../pages/UsersPage';
 
 const mocks = vi.hoisted(() => ({
@@ -32,6 +33,9 @@ const mocks = vi.hoisted(() => ({
   persistAnalyticsWorkspace: vi.fn(),
   runAnalyticsQuery: vi.fn(),
   compareDatasetSchemas: vi.fn(),
+  previewMatchOperation: vi.fn(),
+  previewAppendOperation: vi.fn(),
+  createDerivedDataset: vi.fn(),
   fetchReportData: vi.fn(),
   downloadReport: vi.fn(),
   fetchUsers: vi.fn(),
@@ -58,6 +62,15 @@ vi.mock('../services/datasetService', () => ({
   fetchDatasetSchema: mocks.fetchDatasetSchema,
   fetchDatasetProfile: mocks.fetchDatasetProfile,
   compareDatasetSchemas: mocks.compareDatasetSchemas,
+  fetchDatasetDetails: async () => ({ access: 'owner' }),
+  fetchDatasetGrants: async () => [],
+  createDatasetGrant: vi.fn(),
+  revokeDatasetGrant: vi.fn(),
+}));
+vi.mock('../services/datasetOperationService', () => ({
+  previewMatchOperation: mocks.previewMatchOperation,
+  previewAppendOperation: mocks.previewAppendOperation,
+  createDerivedDataset: mocks.createDerivedDataset,
 }));
 vi.mock('../services/analyticsService', () => ({
   fetchAnalyticsMetadata: mocks.fetchAnalyticsMetadata,
@@ -217,6 +230,7 @@ describe('login and protected navigation', () => {
 
 describe('upload and dataset views', () => {
   test('validates selection and completes CSV upload', async () => {
+    window.localStorage.setItem('smart-meter-platform.auth.user', JSON.stringify({ role: 'ANALYST', permissions: ['datasets:create', 'reports:generate'] }));
     mocks.fetchUploads.mockResolvedValue([]);
     mocks.uploadFile.mockResolvedValue({ message: 'File uploaded successfully.', data: upload });
     renderAt(<UploadPage />, '/upload');
@@ -229,8 +243,11 @@ describe('upload and dataset views', () => {
     expect(await screen.findByText('File uploaded successfully.')).toBeInTheDocument();
     expect(screen.getByText('readings.csv')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Preview data' })).toHaveAttribute('href', '/upload/upload-1/preview');
-    expect(screen.getByRole('link', { name: 'View schema' })).toHaveAttribute('href', '/upload/upload-1/schema');
-    expect(screen.getByRole('link', { name: 'Open profile' })).toHaveAttribute('href', '/upload/upload-1/profile');
+    expect(screen.getByRole('link', { name: 'View columns' })).toHaveAttribute('href', '/upload/upload-1/schema');
+    expect(screen.getAllByRole('link', { name: 'Data quality' }).map((link) => link.getAttribute('href'))).toEqual([
+      '/upload/upload-1/profile',
+      '/upload/upload-1/profile',
+    ]);
     expect(screen.getByRole('link', { name: 'Go to analytics' })).toHaveAttribute('href', '/analytics?dataset=upload-1&sheet=CSV');
   });
 
@@ -239,7 +256,7 @@ describe('upload and dataset views', () => {
     renderAt(<UploadPage />, '/upload');
     expect(await screen.findByRole('link', { name: 'Open Dataset' })).toHaveAttribute('href', '/analytics?dataset=upload-1&sheet=CSV');
     expect(screen.getByText('2 rows · 2 columns')).toBeInTheDocument();
-    expect(screen.getByText('1 saved workspace')).toBeInTheDocument();
+    expect(screen.getByText('1 saved dashboard')).toBeInTheDocument();
     expect(screen.getByText('95%')).toBeInTheDocument();
   });
 
@@ -279,7 +296,7 @@ describe('upload and dataset views', () => {
     expect(screen.getByText('Missing values: 1')).toBeInTheDocument();
   });
 
-  test('compares two schemas through user selections', async () => {
+  test('compares dataset structure and exposes record matching without creating a dataset', async () => {
     mocks.fetchUploads.mockResolvedValue([
       upload,
       { ...upload, id: 'upload-2', originalName: 'readings-v2.csv' },
@@ -294,12 +311,145 @@ describe('upload and dataset views', () => {
       reorderedColumns: [],
     });
     renderAt(<DatasetComparePage />, '/upload/compare');
+    expect(await screen.findByRole('heading', { name: 'Compare structure' })).toBeInTheDocument();
+    expect(screen.getByText(/does not create a new dataset/i)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Match related rows' })).toHaveAttribute('href', '/upload/combine');
     await screen.findAllByRole('option', { name: 'readings-v2.csv' });
-    await userEvent.selectOptions(screen.getByLabelText('Left dataset'), 'upload-1');
-    await userEvent.selectOptions(screen.getByLabelText('Right dataset'), 'upload-2');
-    await userEvent.click(screen.getByRole('button', { name: 'Compare' }));
+    await userEvent.selectOptions(screen.getByLabelText('First dataset'), 'upload-1');
+    await userEvent.selectOptions(screen.getByLabelText('Second dataset'), 'upload-2');
+    await userEvent.click(screen.getByRole('button', { name: 'Compare columns' }));
     expect(await screen.findByText('voltage')).toBeInTheDocument();
     expect(mocks.compareDatasetSchemas).toHaveBeenCalledWith('upload-1', 'upload-2');
+    expect(mocks.createDerivedDataset).not.toHaveBeenCalled();
+  });
+
+  test('explains that match and append create a new dataset while preserving the originals', async () => {
+    mocks.fetchUploads.mockResolvedValue([]);
+    renderAt(<CombinePage />, '/upload/combine');
+
+    expect(await screen.findByRole('heading', { name: 'Combine datasets' })).toBeInTheDocument();
+    expect(screen.getAllByText(/original datasets stay unchanged/i).length).toBeGreaterThan(0);
+    expect(screen.getByText(/new dataset.*create dataset/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/match related rows/i).length).toBeGreaterThan(0);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Stack rows' }));
+    expect(screen.getByText(/stack rows from two or more datasets/i)).toBeInTheDocument();
+    expect(screen.getByText(/rows are not matched or removed/i)).toBeInTheDocument();
+    expect(mocks.previewMatchOperation).not.toHaveBeenCalled();
+    expect(mocks.previewAppendOperation).not.toHaveBeenCalled();
+    expect(mocks.createDerivedDataset).not.toHaveBeenCalled();
+  });
+
+  test('append preview explains the exact output, omitted columns, and missing values before creation', async () => {
+    const sourceA = { ...upload, id: 'append-a', originalName: 'meters-a.csv' };
+    const sourceB = { ...upload, id: 'append-b', originalName: 'meters-b.csv' };
+    mocks.fetchUploads.mockResolvedValue([sourceA, sourceB]);
+    mocks.fetchAnalyticsMetadata.mockImplementation(async (id) => ({
+      uploadId: id,
+      sheets: [{
+        sheetName: 'CSV',
+        rowCount: id === 'append-a' ? 2 : 3,
+        columnCount: id === 'append-a' ? 3 : 3,
+        fields: id === 'append-a'
+          ? [
+            { key: 'meter_id', label: 'Meter ID', inferredType: 'string' },
+            { key: 'status', label: 'Status', inferredType: 'string' },
+            { key: 'customer_name', label: 'Customer Name', inferredType: 'string' },
+          ]
+          : [
+            { key: 'meter_id', label: 'Meter ID', inferredType: 'string' },
+            { key: 'status', label: 'Status', inferredType: 'string' },
+            { key: 'region', label: 'Region', inferredType: 'string' },
+          ],
+      }],
+    }));
+    mocks.previewAppendOperation.mockResolvedValue({
+      status: 'needs_attention',
+      sources: [
+        {
+          sourceIndex: 0, displayName: 'meters-a.csv', inputRecords: 2, retainedRecords: 2, blankRecordsExcluded: 0,
+          columns: [
+            { key: 'meter_id', label: 'Meter ID' },
+            { key: 'status', label: 'Status' },
+            { key: 'customer_name', label: 'Customer Name' },
+          ],
+        },
+        {
+          sourceIndex: 1, displayName: 'meters-b.csv', inputRecords: 3, retainedRecords: 3, blankRecordsExcluded: 0,
+          columns: [
+            { key: 'meter_id', label: 'Meter ID' },
+            { key: 'status', label: 'Status' },
+            { key: 'region', label: 'Region' },
+          ],
+        },
+      ],
+      outputSchema: {
+        columns: [
+          { name: 'Meter ID', outputType: 'string', contributors: [{ sourceIndex: 0, sourceColumn: 'meter_id' }, { sourceIndex: 1, sourceColumn: 'meter_id' }] },
+          { name: 'Status', outputType: 'string', contributors: [{ sourceIndex: 0, sourceColumn: 'status' }, { sourceIndex: 1, sourceColumn: 'status' }] },
+          { name: 'Region', outputType: 'string', contributors: [{ sourceIndex: 1, sourceColumn: 'region' }] },
+        ],
+        provenance: null,
+      },
+      statistics: { totalInputRecords: 5, totalBlankRecordsExcluded: 0, proposedOutputRecords: 5 },
+      samples: { rows: [{ 'Meter ID': 'M-1', Status: 'Active', Region: null }] },
+      blockers: [],
+      warnings: [],
+      validationFingerprint: 'append-preview-fingerprint',
+    });
+    mocks.createDerivedDataset.mockResolvedValue({
+      datasetId: 'derived-append',
+      originalName: 'Combined meter records',
+      recordCount: 5,
+      outputColumns: ['Meter ID', 'Status', 'Region'],
+    });
+
+    renderAt(<CombinePage />, '/upload/combine');
+    await screen.findAllByRole('option', { name: 'meters-a.csv (v1)' });
+    await userEvent.click(screen.getByRole('button', { name: 'Stack rows' }));
+    await userEvent.selectOptions(screen.getByLabelText('Source 1 dataset'), 'append-a');
+    await screen.findByRole('option', { name: 'CSV' });
+    await userEvent.selectOptions(screen.getByLabelText('Source 1 sheet'), 'CSV');
+    await userEvent.selectOptions(screen.getByLabelText('Source 2 dataset'), 'append-b');
+    await waitFor(() => expect(mocks.fetchAnalyticsMetadata).toHaveBeenCalledWith('append-b'));
+    await userEvent.selectOptions(screen.getByLabelText('Source 2 sheet'), 'CSV');
+    await userEvent.click(screen.getByRole('button', { name: 'Suggest matching column names' }));
+
+    await userEvent.click(screen.getByRole('button', { name: 'Add mapping' }));
+    const sources = screen.getAllByLabelText('Source');
+    await userEvent.selectOptions(sources.at(-1), '1');
+    const sourceColumns = screen.getAllByLabelText('Source column');
+    await userEvent.selectOptions(sourceColumns.at(-1), 'region');
+    const outputColumns = screen.getAllByLabelText('Output column');
+    await userEvent.clear(outputColumns.at(-1));
+    await userEvent.type(outputColumns.at(-1), 'Region');
+
+    await userEvent.click(screen.getByRole('button', { name: 'Run preview' }));
+    const outputSummary = await screen.findByRole('region', { name: 'Output dataset preview' });
+    expect(outputSummary).toHaveTextContent('5');
+    expect(outputSummary).toHaveTextContent('3');
+    expect(outputSummary).toHaveTextContent('Columns included');
+    expect(outputSummary).toHaveTextContent('Meter ID');
+    expect(outputSummary).toHaveTextContent('Status');
+    expect(outputSummary).toHaveTextContent('Region');
+    expect(outputSummary).toHaveTextContent('Rows from meters-a.csv will have a missing value in this column');
+    expect(outputSummary).toHaveTextContent('Source columns not included (1)');
+    expect(outputSummary).toHaveTextContent('Customer Name');
+    expect(outputSummary).toHaveTextContent('Duplicate rows are kept');
+    expect(outputSummary).toHaveTextContent('Rows are added in the source order');
+    expect(mocks.createDerivedDataset).not.toHaveBeenCalled();
+
+    await userEvent.type(screen.getByLabelText('New dataset name'), 'Combined meter records');
+    await userEvent.click(screen.getByRole('button', { name: 'Create dataset' }));
+    await waitFor(() => expect(mocks.createDerivedDataset).toHaveBeenCalledWith(expect.objectContaining({
+      operation: 'append',
+      displayName: 'Combined meter records',
+      previewFingerprint: 'append-preview-fingerprint',
+      append: expect.objectContaining({ sources: [
+        { datasetId: 'append-a', worksheet: 'CSV' },
+        { datasetId: 'append-b', worksheet: 'CSV' },
+      ] }),
+    })));
   });
 });
 
@@ -326,19 +476,19 @@ describe('dashboard, reports, and error containment', () => {
     renderAt(<AnalyticsPage />, '/analytics?customize=1');
     expect(await screen.findByText('Analytics workspace')).toBeInTheDocument();
     expect(await screen.findByText('Average Reading by Status')).toBeInTheDocument();
-    expect(screen.getByText('Numeric')).toBeInTheDocument();
+    expect(screen.getByText('Numbers')).toBeInTheDocument();
     expect(mocks.runAnalyticsQuery).toHaveBeenCalledWith(upload.id, analyticsVisual);
-    await userEvent.selectOptions(screen.getByLabelText('Chart type'), 'bar');
+    await userEvent.selectOptions(screen.getByLabelText('Chart style'), 'bar');
     expect(screen.getByText('Unsaved changes')).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-    expect(screen.getByLabelText('Chart type')).toHaveValue('column');
+    expect(screen.getByLabelText('Chart style')).toHaveValue('column');
     expect(screen.queryByText('Unsaved changes')).not.toBeInTheDocument();
-    await userEvent.selectOptions(screen.getByLabelText('Chart type'), 'bar');
-    await userEvent.selectOptions(screen.getByLabelText('Aggregation'), 'sum');
-    await userEvent.clear(screen.getByLabelText('Top N / bins'));
-    await userEvent.type(screen.getByLabelText('Top N / bins'), '5');
+    await userEvent.selectOptions(screen.getByLabelText('Chart style'), 'bar');
+    await userEvent.selectOptions(screen.getByLabelText('Summary'), 'sum');
+    await userEvent.clear(screen.getByLabelText('How many to show'));
+    await userEvent.type(screen.getByLabelText('How many to show'), '5');
     await userEvent.selectOptions(screen.getByLabelText('Field'), 'status');
-    await userEvent.type(screen.getByLabelText('Value'), 'active');
+    await userEvent.type(screen.getByLabelText('Filter value'), 'active');
     await userEvent.click(screen.getByRole('button', { name: 'Apply changes' }));
     await waitFor(() => expect(mocks.persistAnalyticsWorkspace).toHaveBeenCalledWith(upload.id, 'CSV', [expect.objectContaining({ type: 'bar', aggregation: 'sum', topN: 5, filters: [expect.objectContaining({ field: 'status', value: 'active' })] })]));
     await waitFor(() => expect(screen.queryByText('Unsaved changes')).not.toBeInTheDocument());
@@ -394,12 +544,12 @@ describe('user administration', () => {
   };
 
   test('blocks non-admin UI routing', () => {
-    window.localStorage.setItem('smart-meter-platform.auth.user', JSON.stringify({ role: 'ANALYST' }));
+    window.localStorage.setItem('smart-meter-platform.auth.user', JSON.stringify({ role: 'ANALYST', permissions: ['datasets:create', 'reports:generate'] }));
     render(
       <MemoryRouter initialEntries={['/users']}>
         <Routes>
           <Route path="/unauthorized" element={<h1>Unauthorized destination</h1>} />
-          <Route path="/users" element={<AdminRoute><h1>Users administration</h1></AdminRoute>} />
+          <Route path="/users" element={<PermissionRoute permission="users:manage"><h1>Users administration</h1></PermissionRoute>} />
         </Routes>
       </MemoryRouter>,
     );
@@ -407,14 +557,13 @@ describe('user administration', () => {
   });
 
   test('searches, filters, edits, and resets managed users', async () => {
-    window.localStorage.setItem('smart-meter-platform.auth.user', JSON.stringify({ role: 'ADMIN' }));
+    window.localStorage.setItem('smart-meter-platform.auth.user', JSON.stringify({ role: 'ADMIN', permissions: ['users:manage', 'audit:read', 'datasets:create', 'reports:generate'] }));
     mocks.fetchUsers.mockResolvedValue([
       managedUser,
       { ...managedUser, id: 'admin-1', name: 'Administrator', email: 'admin@example.test', role: 'ADMIN' },
     ]);
     mocks.updateUser.mockResolvedValue({ ...managedUser, role: 'ANALYST' });
     mocks.resetUserPassword.mockResolvedValue(managedUser);
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
 
     renderAt(<UsersPage />, '/users');
     expect(await screen.findByText('Managed User')).toBeInTheDocument();
@@ -434,6 +583,8 @@ describe('user administration', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Reset access' }));
     await userEvent.type(await screen.findByLabelText('New temporary password'), 'ReplacementPass123!');
     await userEvent.click(screen.getByRole('button', { name: 'Reset password' }));
+    const confirmDialog = await screen.findByRole('dialog', { name: 'Reset user password?' });
+    await userEvent.click(within(confirmDialog).getByRole('button', { name: 'Reset password' }));
     await waitFor(() => expect(mocks.resetUserPassword).toHaveBeenCalledWith('managed-1', 'ReplacementPass123!'));
   });
 });

@@ -3,15 +3,20 @@ import { Buffer } from 'node:buffer';
 import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
 import User from '../../models/User.js';
-import { createUser } from '../users/userManagementService.js';
+import { assertAcceptablePassword, createUser } from '../users/userManagementService.js';
+import { DEFAULT_REGISTRATION_ROLE, permissionsForRole } from '../../config/permissions.js';
 
 export async function hashPassword(password) {
-  return bcrypt.hash(password, 10);
+  return bcrypt.hash(password, 12);
 }
 
 export async function verifyPassword(password, passwordHash) {
   return bcrypt.compare(password, passwordHash);
 }
+
+// Tokens are only ever HS256; verification refuses every other algorithm
+// (none, HS384/HS512, and asymmetric ones that enable algorithm confusion).
+const JWT_ALGORITHM = 'HS256';
 
 export function generateJWT(user, jwtSecret, jwtExpiresIn) {
   return jwt.sign(
@@ -19,16 +24,26 @@ export function generateJWT(user, jwtSecret, jwtExpiresIn) {
       sub: user._id.toString(),
       email: user.email,
       role: user.role,
+      tokenVersion: user.tokenVersion ?? 0,
     },
     jwtSecret,
     {
+      algorithm: JWT_ALGORITHM,
       expiresIn: jwtExpiresIn,
     },
   );
 }
 
 export function verifyJWT(token, jwtSecret) {
-  return jwt.verify(token, jwtSecret);
+  return jwt.verify(token, jwtSecret, { algorithms: [JWT_ALGORITHM] });
+}
+
+// Compared against when the email is unknown, so a failed login always costs one
+// bcrypt comparison and response time does not reveal whether an account exists.
+let dummyPasswordHash;
+function getDummyPasswordHash() {
+  dummyPasswordHash ??= hashPassword(crypto.randomBytes(32).toString('hex'));
+  return dummyPasswordHash;
 }
 
 export async function registerUser({ name, email, password } = {}) {
@@ -39,7 +54,7 @@ export async function registerUser({ name, email, password } = {}) {
     throw createHttpError(400, 'Password must be no more than 72 UTF-8 bytes.');
   }
   try {
-    return await createUser({ name, email, password, role: 'VIEWER', status: 'ACTIVE' });
+    return await createUser({ name, email, password, role: DEFAULT_REGISTRATION_ROLE, status: 'ACTIVE' });
   } catch (error) {
     if (error.code === 11000) {
       throw createHttpError(409, 'A user with this email already exists.');
@@ -49,9 +64,14 @@ export async function registerUser({ name, email, password } = {}) {
 }
 
 export async function loginUser({ email, password }, { jwtSecret, jwtExpiresIn }) {
-  const user = await User.findOne({ email: email.toLowerCase() }).select('+passwordHash');
+  if (typeof email !== 'string' || typeof password !== 'string') {
+    throw createHttpError(400, 'Email and password are required.');
+  }
+
+  const user = await User.findOne({ email: email.trim().toLowerCase() }).select('+passwordHash');
 
   if (!user) {
+    await verifyPassword(password, await getDummyPasswordHash());
     return { user: null, token: null };
   }
 
@@ -68,6 +88,7 @@ export async function loginUser({ email, password }, { jwtSecret, jwtExpiresIn }
     email: user.email,
     role: user.role,
     status: user.status,
+    permissions: permissionsForRole(user.role),
   };
 
   return { user: safeUser, token };
@@ -109,9 +130,7 @@ export async function resetPasswordWithToken({ token, newPassword }) {
     throw createHttpError(400, 'Reset token is required.');
   }
 
-  if (!newPassword || typeof newPassword !== 'string' || newPassword.length < 8) {
-    throw createHttpError(400, 'Password must be at least 8 characters.');
-  }
+  assertAcceptablePassword(newPassword);
 
   const hashedToken = crypto.createHash('sha256').update(token.trim()).digest('hex');
   const user = await User.findOne({
@@ -124,6 +143,7 @@ export async function resetPasswordWithToken({ token, newPassword }) {
   }
 
   user.passwordHash = await hashPassword(newPassword);
+  user.tokenVersion = (user.tokenVersion || 0) + 1;
   user.resetPasswordToken = undefined;
   user.resetPasswordExpires = undefined;
   await user.save();

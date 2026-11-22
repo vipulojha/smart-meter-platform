@@ -5,6 +5,7 @@ import ParsedDataset from '../../models/ParsedDataset.js';
 import { assertCanAccessDataset } from '../datasets/datasetAccessService.js';
 import { ensureParsedDataset } from '../datasets/datasetPreviewService.js';
 import { parseAllSpreadsheetSheets } from '../parsing/spreadsheetParser.js';
+import { resolveDatasetFilePath } from '../../config/storagePaths.js';
 import { getDomainProfile, resolveDomainContext, resolveSheetDomainMode } from '../domains/domainRegistry.js';
 import { SGM_SOURCE_ROLES } from '../domains/profiles/sgm/sgmDomainProfile.js';
 import {
@@ -14,6 +15,7 @@ import {
   detectDatasetDomain,
   computeSgmOperationalSummary,
   buildSgmTelemetryRecommendations,
+  getSgmFieldPresentation,
 } from './domainMetrics.js';
 
 const ANALYTICS_VERSION = '2.0.0';
@@ -170,7 +172,7 @@ async function readExcludedSheets(upload) {
 }
 
 async function materializeAnalyticsData(upload) {
-  const { sheets: parsedSheets, excludedSheets } = await parseAllSpreadsheetSheets(upload.storagePath);
+  const { sheets: parsedSheets, excludedSheets } = await parseAllSpreadsheetSheets(await resolveDatasetFilePath(upload.storagePath));
   await Promise.all([
     AnalyticsChunk.deleteMany({ uploadId: upload._id }),
     AnalyticsSheet.deleteMany({ uploadId: upload._id }),
@@ -428,7 +430,9 @@ export function buildRecommendations(sheet) {
   const categories = fields.filter((field) => (['categorical', 'boolean'].includes(field.classification) || (field.cardinality >= 2 && field.cardinality <= 35 && field.classification !== 'identifier' && field.classification !== 'datetime')) && !isTemporal(field));
 
   const isEvent = (f) => /(status|event|tamper|alarm|error|alert|state|flag|sov|mode|condition|failure|fault)/i.test(f.label) || /(status|tamper|alarm|error|alert|sov|flag)/i.test(f.key);
-  const isConsumption = (f) => !isEvent(f) && (/(consum|volume|usage|flow|reading|m3|kwh|liters?|quantity|qty|amount|load)/i.test(f.label) || /(consum|volume|usage|flow|reading|m3|kwh|qty)/i.test(f.key));
+  // Field names provide neutral wording only; generic "amount" and "quantity"
+  // do not establish a business meaning or unit.
+  const isConsumption = (f) => !isEvent(f) && (/(consum|volume|usage|flow|reading|m3|kwh|liters?)/i.test(f.label) || /(consum|volume|usage|flow|reading|m3|kwh)/i.test(f.key));
   const isHealth = (f) => !isEvent(f) && (/(volt|battery|rssi|signal|temp|temperature|pressure|snr|dbm|freq|frequency|level|humidity|speed|rpm)/i.test(f.label) || /(volt|battery|rssi|temp|snr)/i.test(f.key));
   const isFinancial = (f) => !isEvent(f) && (/(balance|tariff|tarrif|rate|price|cost|charge|revenue|fee|billing|currency|plan)/i.test(f.label) || /(balance|tariff|rate|price|cost)/i.test(f.key));
   const isOrdinalOrYear = (f) => isTemporal(f) || /(^|[\s_.-])(record|row|index|id|no|num|count|rank)([\s_.-]|$)/i.test(f.label) || /(^|[\s_.-])(record|row|index|id|no|num|count|rank)([\s_.-]|$)/i.test(f.key);
@@ -437,11 +441,14 @@ export function buildRecommendations(sheet) {
   const healthNumerics = numeric.filter(isHealth);
   const financialNumerics = numeric.filter(isFinancial);
   const meaningfulNumerics = numeric.filter((f) => !isConsumption(f) && !isHealth(f) && !isFinancial(f) && !isOrdinalOrYear(f));
-  const otherNumerics = meaningfulNumerics.length ? meaningfulNumerics : numeric.filter((f) => !isConsumption(f) && !isHealth(f) && !isFinancial(f));
+  const otherNumerics = meaningfulNumerics;
 
-  const primaryMetric = consumptionNumerics[0] || meaningfulNumerics[0] || numeric[0] || null;
-  const secondaryMetric = consumptionNumerics[1] || meaningfulNumerics[1] || otherNumerics[0] || (numeric[1] !== primaryMetric ? numeric[1] : null);
-  const primaryDate = dates[0] || fields.find((f) => isTemporal(f)) || null;
+  const primaryMetric = consumptionNumerics[0] || meaningfulNumerics[0] || healthNumerics[0] || financialNumerics[0] || null;
+  const secondaryMetric = consumptionNumerics.find((field) => field.key !== primaryMetric?.key) ||
+    meaningfulNumerics.find((field) => field.key !== primaryMetric?.key) ||
+    healthNumerics.find((field) => field.key !== primaryMetric?.key) ||
+    financialNumerics.find((field) => field.key !== primaryMetric?.key) || null;
+  const primaryDate = dates[0] || fields.find((f) => isTemporal(f) && !['numeric', 'identifier'].includes(f.classification)) || null;
   const primaryId = identifiers[0] || null;
 
   const eventCategories = fields.filter((f) => isEvent(f) && (['categorical', 'boolean'].includes(f.classification) || f.cardinality <= 100));
@@ -451,13 +458,15 @@ export function buildRecommendations(sheet) {
   const addedSignatures = new Set();
 
   const add = (visual) => {
+    // A field plotted against itself is a redundant visualization, not a
+    // meaningful category-to-measure comparison.
+    if (visual.xField && visual.yField && visual.xField === visual.yField) return;
     // Signature doubles as the deterministic visual id (same convention as the
     // SGM path): regenerating recommendations for the same dataset must yield
     // the same ids so persisted workspaces can deduplicate.
+    const signatureType = visual.type === 'bar' || visual.type === 'column' ? 'category-chart' : visual.type;
     const sig = [
-      visual.type,
-      visual.section,
-      visual.title || '',
+      signatureType,
       visual.xField || '',
       visual.yField || '',
       visual.legendField || '',
@@ -519,7 +528,8 @@ export function buildRecommendations(sheet) {
       section: consumptionSection,
     });
   }
-  const rankingEntity = primaryId || generalCategories[0] || categories[0] || null;
+  const rankingEntity = [primaryId, ...generalCategories, ...categories]
+    .find((field) => field && field.key !== primaryMetric?.key) || null;
   if (rankingEntity && primaryMetric) {
     add({
       type: 'column',
@@ -528,7 +538,7 @@ export function buildRecommendations(sheet) {
       aggregation: 'sum',
       sort: 'metricDesc',
       topN: 10,
-      title: `Top 10 ${rankingEntity.label}s by ${primaryMetric.label}`,
+      title: `${primaryMetric.label} by ${rankingEntity.label}`,
       section: consumptionSection,
     });
   }
@@ -667,25 +677,9 @@ export function buildRecommendations(sheet) {
     add({
       type: 'table',
       topN: 20,
-      title: `${sheet.sheetName} sample records`,
-      section: 'Data Quality',
+      title: `${sheet.sheetName} sample rows`,
+      section: 'Data checks',
     });
-  }
-
-  // Fallback safety
-  if (visuals.length < 5) {
-    if (numeric[0] && !visuals.some((v) => v.type === 'kpi')) {
-      add({ type: 'kpi', yField: numeric[0].key, aggregation: 'average', title: `Average ${numeric[0].label}`, section: 'Overview' });
-    }
-    if (dates[0] && numeric[0] && !visuals.some((v) => v.type === 'line')) {
-      add({ type: 'line', xField: dates[0].key, yField: numeric[0].key, aggregation: 'average', sort: 'alphabeticalAsc', topN: 30, title: `${numeric[0].label} over time`, section: 'Overview' });
-    }
-    if (categories[0] && !visuals.some((v) => v.type === 'column' || v.type === 'bar')) {
-      add({ type: 'column', xField: categories[0].key, yField: numeric[0]?.key || null, aggregation: numeric[0] ? 'average' : 'count', title: `${categories[0].label} breakdown`, section: 'Overview' });
-    }
-    if (numeric[0] && !visuals.some((v) => v.type === 'histogram')) {
-      add({ type: 'histogram', yField: numeric[0].key, aggregation: 'count', topN: 12, title: `${numeric[0].label} distribution`, section: 'Overview' });
-    }
   }
 
   return visuals.slice(0, 25);
@@ -697,24 +691,24 @@ function metricTitle(prefix, label) {
 
 function describeRecommendedVisual(visual, fields = []) {
   const fieldLabel = (key) => fields.find((field) => field.key === key)?.label || key;
-  const metric = fieldLabel(visual.yField || visual.xField) || 'available records';
+  const metric = fieldLabel(visual.yField || visual.xField) || 'available rows';
   const group = fieldLabel(visual.xField) || 'the available data';
   const aggregation = {
     sum: 'total',
     average: 'average',
-    distinctCount: 'unique-value count',
-    count: 'record count',
+    distinctCount: 'number of unique values',
+    count: 'row count',
     minimum: 'minimum',
     maximum: 'maximum',
     median: 'median',
   }[visual.aggregation] || 'summary';
-  if (visual.type === 'kpi' && visual.aggregation === 'count') return 'Shows the total number of records in the selected data.';
+  if (visual.type === 'kpi' && visual.aggregation === 'count') return 'Shows the total number of rows in the selected data.';
   if (visual.type === 'kpi') return `Shows the ${aggregation} for ${metric} as a quick summary.`;
   if (visual.type === 'line' || visual.type === 'area') return `Shows how ${aggregation} ${metric} changes across ${group} so trends and peaks are easy to identify.`;
   if (visual.type === 'histogram') return `Shows how ${metric} is distributed and helps reveal common ranges and unusual values.`;
-  if (visual.type === 'scatter') return `Compares ${fieldLabel(visual.xField) || 'one numeric field'} with ${fieldLabel(visual.yField) || 'another numeric field'} to reveal possible relationships and unusual points.`;
-  if (visual.type === 'table') return 'Shows a bounded record sample for checking the detail behind the dashboard summaries.';
-  if (visual.aggregation === 'count') return `Compares the number of records across ${group} so common groups and differences are easy to identify.`;
+  if (visual.type === 'scatter') return `Compares ${fieldLabel(visual.xField) || 'one number column'} with ${fieldLabel(visual.yField) || 'another number column'} to reveal possible relationships and unusual points.`;
+  if (visual.type === 'table') return 'Shows sample rows so you can check the details behind the dashboard summaries.';
+  if (visual.aggregation === 'count') return `Compares the number of rows across ${group} so common groups and differences are easy to identify.`;
   return `Compares ${aggregation} ${metric} across ${group} so leading groups and differences are easy to identify.`;
 }
 
@@ -869,13 +863,17 @@ function buildResult(sheet, query, data, scannedRows, approximate, extraMeta = {
 }
 
 function serializeSheet(sheet) {
+  const isSgmTelemetry = resolveSheetDomainMode(sheet).domainMode === 'sgm_telemetry';
   return {
     sheetName: sheet.sheetName,
     sheetIndex: sheet.sheetIndex,
     headerRowIndex: sheet.headerRowIndex ?? 0,
     rowCount: sheet.rowCount,
     columnCount: sheet.columnCount,
-    fields: sheet.fields,
+    fields: sheet.fields.map((field) => {
+      const presentation = isSgmTelemetry ? getSgmFieldPresentation(field) : null;
+      return presentation ? { ...field, ...presentation } : field;
+    }),
   };
 }
 

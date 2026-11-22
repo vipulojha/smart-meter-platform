@@ -11,6 +11,11 @@ import Button from '../components/ui/Button';
 import PageHeader from '../components/ui/PageHeader';
 import DatasetWorkflow from '../components/datasets/DatasetWorkflow';
 
+function displayValueType(type) {
+  const labels = { string: 'Text', text: 'Text', number: 'Number', numeric: 'Number', boolean: 'Yes / no', date: 'Date / time', datetime: 'Date / time' };
+  return labels[String(type || '').toLowerCase()] || 'Other';
+}
+
 export default function DatasetSchemaPage() {
   const { uploadId } = useParams();
   const navigate = useNavigate();
@@ -33,7 +38,7 @@ export default function DatasetSchemaPage() {
             navigate('/unauthorized', { replace: true });
             return;
           }
-          setErrorMessage(getApiErrorMessage(error, 'Unable to load dataset schema.'));
+          setErrorMessage(getApiErrorMessage(error, 'We couldn’t load the columns for this dataset. Try again.'));
         }
       } finally {
         if (active) {
@@ -52,8 +57,8 @@ export default function DatasetSchemaPage() {
   return (
     <Section className="space-y-6">
       <PageHeader
-        title="Detected schema"
-        subtitle={`Inferred column structure and type specifications for ${schema?.originalName || 'the selected dataset'}.`}
+        title="Dataset columns"
+        subtitle={`Review the columns found in ${schema?.originalName || 'the selected dataset'} and the kind of values in each.`}
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <Button as={Link} to={`/analytics/dashboard?dataset=${uploadId}`} variant="primary" size="sm" className="flex items-center gap-1.5 font-semibold shadow-xs">
@@ -74,12 +79,12 @@ export default function DatasetSchemaPage() {
         <DataTable loading />
       ) : errorMessage ? (
         <EmptyState
-          title="Schema unavailable"
+          title="Columns unavailable"
           description={errorMessage}
           actionLabel="Return to Upload"
           onAction={() => navigate('/upload')}
         />
-      ) : (
+      ) : schema ? (
         <>
           <DatasetWorkflow
             uploadId={uploadId}
@@ -113,9 +118,9 @@ export default function DatasetSchemaPage() {
             <Card>
               <CardHeader>
                 <div className="flex items-center justify-between">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-outline">Parser</span>
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-outline">File status</span>
                   <Badge variant={schema.status === 'PARSED' ? 'success' : 'warning'}>
-                    {schema.status}
+                    {schema.status === 'PARSED' ? 'Ready' : 'Needs attention'}
                   </Badge>
                 </div>
                 <h3 className="font-mono text-sm font-bold text-on-surface mt-1">{schema.parserType}</h3>
@@ -127,8 +132,8 @@ export default function DatasetSchemaPage() {
           <Card>
             <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 pb-3">
               <div>
-                <h3 className="text-sm font-bold text-on-surface">Inferred columns</h3>
-                <p className="text-xs text-on-surface-variant">Strongly typed metadata detected across all rows during server ingestion.</p>
+                <h3 className="text-sm font-bold text-on-surface">Columns in this sheet</h3>
+                <p className="text-xs text-on-surface-variant">The column names and value types found in this sheet.</p>
               </div>
               <Badge variant="info">
                 {schema.columnCount} columns
@@ -141,19 +146,19 @@ export default function DatasetSchemaPage() {
                   { key: 'name', header: 'Column', accessor: (row) => <span className="font-medium text-xs sm:text-sm">{row.label}</span> },
                   {
                     key: 'type',
-                    header: 'Type',
-                    accessor: (row) => <Badge variant="neutral"><span className="font-mono text-[11px]">{row.inferredType}</span></Badge>,
+                    header: 'Value type',
+                    accessor: (row) => <Badge variant="neutral"><span className="font-mono text-[11px]">{displayValueType(row.inferredType)}</span></Badge>,
                   },
                   {
                     key: 'nullable',
-                    header: 'Nullable',
+                    header: 'May be missing',
                     accessor: (row) => (
                       <span className={row.nullable ? 'text-amber-600 dark:text-amber-400 font-mono text-xs' : 'text-emerald-600 dark:text-emerald-400 font-mono text-xs'}>
                         {row.nullable ? 'Yes' : 'No'}
                       </span>
                     ),
                   },
-                  { key: 'sourceHeader', header: 'Source header', accessor: (row) => <span className="font-mono text-xs text-base-content/70">{row.sourceHeader}</span> },
+                  { key: 'sourceHeader', header: 'Original column name', accessor: (row) => <span className="font-mono text-xs text-base-content/70">{row.sourceHeader}</span> },
                   {
                     key: 'samples',
                     header: 'Sample',
@@ -165,8 +170,8 @@ export default function DatasetSchemaPage() {
                   },
                 ]}
                 rows={schema.columns}
-                emptyTitle="No schema columns available"
-                emptyDescription="The parser did not infer any columns."
+                emptyTitle="No columns found"
+                emptyDescription="We couldn’t find any columns in this sheet. Check that the file has a header row."
               />
             </CardBody>
           </Card>
@@ -174,12 +179,12 @@ export default function DatasetSchemaPage() {
           <div className="grid gap-4 xl:grid-cols-2">
             <Card>
               <CardHeader>
-                <h3 className="text-base font-semibold text-base-content">Schema Details</h3>
+                <h3 className="text-base font-semibold text-base-content">Sheet details</h3>
               </CardHeader>
               <CardBody className="space-y-2 font-mono text-xs text-base-content/70">
                 <div className="flex justify-between border-b border-base-300/60 pb-1.5">
-                  <span className="text-base-content/50">Dataset ID:</span>
-                  <span>{schema.uploadId}</span>
+                  <span className="text-base-content/50">File:</span>
+                  <span>{schema.originalName}</span>
                 </div>
                 <div className="flex justify-between border-b border-base-300/60 pb-1.5">
                   <span className="text-base-content/50">Uploaded at:</span>
@@ -190,9 +195,9 @@ export default function DatasetSchemaPage() {
                   <span>{schema.sheetName || '—'}</span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-base-content/50">Validation state:</span>
+                  <span className="text-base-content/50">Data check:</span>
                   <span className={schema.validation?.isValid ? 'text-emerald-600 dark:text-emerald-400 font-semibold' : 'text-amber-600'}>
-                    {schema.validation?.isValid ? 'Valid' : 'Needs attention'}
+                    {schema.validation?.isValid ? 'No issues found' : 'Needs attention'}
                   </span>
                 </div>
               </CardBody>
@@ -208,7 +213,7 @@ export default function DatasetSchemaPage() {
                   <h3 className="text-base font-semibold text-base-content">Preview Access</h3>
                 </CardHeader>
                 <CardBody className="space-y-3 text-xs text-base-content/70">
-                  <p>The schema page only exposes bounded metadata. Use preview when you need a short row sample.</p>
+                  <p>This page shows the columns found in the file. Open the preview to see sample rows.</p>
                   <div>
                     <Button as={Link} to={`/upload/${uploadId}/preview`} variant="outline" size="sm">
                       Open Preview
@@ -219,6 +224,13 @@ export default function DatasetSchemaPage() {
             )}
           </div>
         </>
+      ) : (
+        <EmptyState
+          title="Columns unavailable"
+          description="No saved column information was returned for this dataset. Re-run validation from the datasets page."
+          actionLabel="Return to Upload"
+          onAction={() => navigate('/upload')}
+        />
       )}
     </Section>
   );

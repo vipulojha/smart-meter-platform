@@ -7,7 +7,7 @@ export default function NotFoundPage() {
         <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-primary/10 text-primary mb-4">
           <span className="material-symbols-outlined text-2xl" aria-hidden="true">error_outline</span>
         </div>
-        <p className="text-xs font-mono font-bold uppercase tracking-widest text-primary">404 · Not Found</p>
+        <p className="text-xs font-mono font-bold uppercase tracking-widest text-primary">Page not found</p>
         <h1 className="mt-2 text-2xl font-bold tracking-tight text-on-surface">Page not found</h1>
         <p className="mt-3 text-xs leading-relaxed text-on-surface-variant">
           The address you entered is no longer available or may have been moved. Return to the dashboard to continue.

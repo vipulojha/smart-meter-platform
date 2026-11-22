@@ -1,8 +1,14 @@
-import { URL } from 'node:url';
+import fs from 'node:fs';
+import path from 'node:path';
+import { URL, fileURLToPath } from 'node:url';
 
 const requiredKeys = ['PORT', 'CLIENT_URL', 'JWT_SECRET', 'JWT_EXPIRES_IN'];
 const MIN_PRODUCTION_JWT_SECRET_LENGTH = 32;
 const MIN_ADMIN_SEED_PASSWORD_LENGTH = 12;
+const LOOPBACK_HOST = '127.0.0.1';
+const LOOPBACK_DATABASE_HOSTS = new Set(['127.0.0.1', 'localhost']);
+// Resolved from this file, not the working directory, so the launcher can start the server from anywhere.
+const DEFAULT_CLIENT_DIST_DIR = fileURLToPath(new URL('../../../client/dist', import.meta.url));
 const defaultRateLimits = {
   authWindowMs: 15 * 60 * 1000,
   authMax: 5,
@@ -10,6 +16,11 @@ const defaultRateLimits = {
   uploadMax: 10,
   reportWindowMs: 15 * 60 * 1000,
   reportMax: 20,
+  // History browsing is a cheap owner-scoped read, so it gets its own, larger allowance.
+  reportHistoryWindowMs: 15 * 60 * 1000,
+  reportHistoryMax: 300,
+  grantWindowMs: 15 * 60 * 1000,
+  grantMax: 20,
   recommendationWindowMs: 15 * 60 * 1000,
   recommendationMax: 20,
   analyticsWindowMs: 15 * 60 * 1000,
@@ -33,6 +44,7 @@ export function validateEnv() {
   const useMemoryDb = process.env.USE_MEMORY_DB === 'true';
   const adminSeedEnabled = process.env.ADMIN_SEED_ENABLED === 'true';
   const mailEnabled = process.env.MAIL_ENABLED === 'true';
+  const packaged = process.env.PACKAGED_MODE === 'true';
   const missing = requiredKeys.filter((key) => !process.env[key]);
 
   if (!useMemoryDb && !process.env.MONGODB_URI) {
@@ -54,6 +66,12 @@ export function validateEnv() {
     validateProductionEnvironment({ useMemoryDb });
   }
 
+  const clientDistDir = path.resolve(process.env.CLIENT_DIST_DIR || DEFAULT_CLIENT_DIST_DIR);
+  if (packaged) {
+    validatePackagedEnvironment({ isProduction, adminSeedEnabled, clientDistDir });
+  }
+  const host = resolveHost(packaged);
+
   const adminSeed = validateAdminSeed({ isProduction, enabled: adminSeedEnabled });
   const rateLimits = getRateLimitConfig();
   const mail = validateMailConfig({ enabled: mailEnabled, clientUrl: process.env.CLIENT_URL });
@@ -62,6 +80,12 @@ export function validateEnv() {
     nodeEnv,
     isProduction,
     port: process.env.PORT,
+    host,
+    packaged,
+    // Packaged installs are single-supervisor: the administrator creates accounts.
+    registrationEnabled: !packaged,
+    serveClient: packaged || process.env.SERVE_CLIENT === 'true',
+    clientDistDir,
     clientUrl: process.env.CLIENT_URL,
     clientUrls: [process.env.CLIENT_URL, ...extraClientUrls],
     mongodbUri: process.env.MONGODB_URI,
@@ -72,6 +96,54 @@ export function validateEnv() {
     rateLimits,
     mail,
   };
+}
+
+/**
+ * Packaged (portable Windows) mode runs one local instance for one supervisor:
+ * production validation, loopback-only networking, no credentials in env, and a
+ * built frontend to serve.
+ */
+function validatePackagedEnvironment({ isProduction, adminSeedEnabled, clientDistDir }) {
+  if (!isProduction) {
+    throw new Error('PACKAGED_MODE requires NODE_ENV=production.');
+  }
+
+  if (process.env.HOST && process.env.HOST !== LOOPBACK_HOST) {
+    throw new Error(`PACKAGED_MODE only listens on ${LOOPBACK_HOST}; remove HOST or set it to ${LOOPBACK_HOST}.`);
+  }
+
+  const databaseHost = new URL(process.env.MONGODB_URI).hostname;
+  if (!LOOPBACK_DATABASE_HOSTS.has(databaseHost)) {
+    throw new Error('PACKAGED_MODE requires MONGODB_URI to point at the local database on 127.0.0.1.');
+  }
+
+  if (adminSeedEnabled) {
+    throw new Error('ADMIN_SEED_ENABLED is not allowed in PACKAGED_MODE; create the administrator with the first-run bootstrap.');
+  }
+
+  if (!process.env.DATA_DIR && !process.env.LOCALAPPDATA) {
+    throw new Error('PACKAGED_MODE needs DATA_DIR or LOCALAPPDATA to locate persistent data.');
+  }
+
+  if (!fs.existsSync(path.join(clientDistDir, 'index.html'))) {
+    throw new Error('PACKAGED_MODE needs the built frontend (index.html missing from CLIENT_DIST_DIR).');
+  }
+}
+
+/**
+ * Process-wide settings packaged mode always enforces, whatever the launcher
+ * passed: no native-chart Python, so no interpreter found on the supervisor's
+ * PATH is ever executed.
+ */
+export function applyPackagedRuntimeDefaults(env, target = process.env) {
+  if (!env.packaged) return;
+  target.SMART_METER_PYTHON = 'off';
+}
+
+function resolveHost(packaged) {
+  if (packaged) return LOOPBACK_HOST;
+  // Development keeps the historical all-interfaces default unless HOST is set.
+  return process.env.HOST || undefined;
 }
 
 function validateMailConfig({ enabled, clientUrl }) {
@@ -192,6 +264,14 @@ function getRateLimitConfig() {
     report: {
       windowMs: getOptionalPositiveInteger('REPORT_RATE_LIMIT_WINDOW_MS', defaultRateLimits.reportWindowMs),
       max: getOptionalPositiveInteger('REPORT_RATE_LIMIT_MAX', defaultRateLimits.reportMax),
+    },
+    reportHistory: {
+      windowMs: getOptionalPositiveInteger('REPORT_HISTORY_RATE_LIMIT_WINDOW_MS', defaultRateLimits.reportHistoryWindowMs),
+      max: getOptionalPositiveInteger('REPORT_HISTORY_RATE_LIMIT_MAX', defaultRateLimits.reportHistoryMax),
+    },
+    grant: {
+      windowMs: getOptionalPositiveInteger('GRANT_RATE_LIMIT_WINDOW_MS', defaultRateLimits.grantWindowMs),
+      max: getOptionalPositiveInteger('GRANT_RATE_LIMIT_MAX', defaultRateLimits.grantMax),
     },
     recommendation: {
       windowMs: getOptionalPositiveInteger('RECOMMENDATION_RATE_LIMIT_WINDOW_MS', defaultRateLimits.recommendationWindowMs),

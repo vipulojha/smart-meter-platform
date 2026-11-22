@@ -9,6 +9,7 @@ export function createAuthRoutes(authConfig) {
   const authRateLimiter = createAuthRateLimiter(authConfig.rateLimits);
   const controller = createAuthController(authConfig);
 
+  router.get('/options', controller.options);
   router.post('/login', authRateLimiter, controller.login);
   router.post('/register', createRegistrationRateLimiter(authConfig.rateLimits), controller.register);
   router.post('/forgot-password', authRateLimiter, controller.forgotPassword);

@@ -1,0 +1,12 @@
+SMART METER PLATFORM - CHANGES
+==============================
+
+1.0.0 (portable test build, not released)
+-----------------------------------------
+- First portable Windows 11 x64 package layout.
+- Includes Node.js 26.13.1 and MongoDB Community Server 8.0.38
+  (database password-protected and reachable only from this computer).
+- Data kept in %LOCALAPPDATA%\SmartMeterPlatform, separate from the
+  application folder.
+- START-HERE, STOP, BACKUP, RESTORE and DIAGNOSTICS commands.
+- Verified backups with automatic rollback on a failed restore.

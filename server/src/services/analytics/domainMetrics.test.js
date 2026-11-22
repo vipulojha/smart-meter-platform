@@ -10,6 +10,7 @@ import {
   detectDatasetDomain,
   computeSgmOperationalSummary,
   buildSgmTelemetryRecommendations,
+  getSgmFieldPresentation,
 } from './domainMetrics.js';
 
 describe('domainMetrics - Domain Metric Layer & Operational Specification', () => {
@@ -19,6 +20,27 @@ describe('domainMetrics - Domain Metric Layer & Operational Specification', () =
 
   afterAll(async () => {
     await disconnectDatabase();
+  });
+
+  it('exposes only verified units and keeps raw consumption and RSSI unit-neutral', () => {
+    expect(getSgmFieldPresentation({ key: 'gas_consumption_m3', label: 'Gas Consumption (m3)' })).toEqual({
+      displayLabel: 'Gas Consumption', unit: 'm³',
+    });
+    expect(getSgmFieldPresentation({ key: 'battery_voltage_v', label: 'Battery Voltage' })).toEqual({
+      displayLabel: 'Battery Voltage', unit: 'V',
+    });
+    expect(getSgmFieldPresentation({ key: 'meter_internal_temperature_c', label: 'Meter Internal Temperature' })).toEqual({
+      displayLabel: 'Meter Internal Temperature', unit: '°C',
+    });
+    expect(getSgmFieldPresentation({ key: 'meter_internal_temperature_c', label: 'Meter Internal Temperature (°C)' })).toEqual({
+      displayLabel: 'Meter Internal Temperature', unit: '°C',
+    });
+    expect(getSgmFieldPresentation({ key: 'nb_iot_rssi', label: 'NB-IoT RSSI' })).toEqual({
+      displayLabel: 'NB-IoT RSSI (raw)',
+    });
+    expect(getSgmFieldPresentation({ key: 'total_consumption_raw', label: 'Total Consumption' })).toEqual({
+      displayLabel: 'Total Consumption (raw)',
+    });
   });
 
   it('exposes comprehensive, well-formed domain metric definitions', () => {
@@ -345,6 +367,11 @@ describe('domainMetrics - Domain Metric Layer & Operational Specification', () =
       expect(rssiText).not.toMatch(/-?\d+(\.\d+)?\s*dBm/i);
       expect(rssiText).toMatch(/raw/i);
       expect(rssiText).not.toMatch(/low signal/i);
+
+      expect(visuals.some((visual) => visual.title === 'Gas Consumption (m³) over time')).toBe(true);
+      expect(visuals.some((visual) => visual.title === 'Meter Internal Temperature (°C) distribution')).toBe(true);
+      expect(visuals.filter((visual) => visual.yField === 'total_consumption_m3').every((visual) => !/\(m3\)|\(m³\)/i.test(visual.title))).toBe(true);
+      expect(visuals.some((visual) => /Total Consumption \(raw\) by Date/.test(visual.title))).toBe(true);
 
       // Tamper visuals must carry an explicit counter-semantics disclaimer and
       // must not assert an event count.

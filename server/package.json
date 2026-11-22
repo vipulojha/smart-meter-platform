@@ -4,10 +4,10 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "dev": "C:\\Progra~1\\nodejs\\node.exe src\\server.js",
-    "start": "C:\\Progra~1\\nodejs\\node.exe src\\server.js",
-    "lint": "C:\\Progra~1\\nodejs\\node.exe ..\\node_modules\\eslint\\bin\\eslint.js .",
-    "format": "C:\\Progra~1\\nodejs\\node.exe ..\\node_modules\\prettier\\bin\\prettier.cjs . --check"
+    "dev": "node src/server.js",
+    "start": "node src/server.js",
+    "lint": "eslint .",
+    "format": "prettier . --check"
   },
   "dependencies": {
     "bcrypt": "^6.0.0",
@@ -17,7 +17,7 @@
     "express-rate-limit": "^8.6.2",
     "helmet": "^8.3.0",
     "jsonwebtoken": "^9.0.2",
-    "mongoose": "^8.17.0",
+    "mongoose": "^8.24.7",
     "multer": "^2.2.0",
     "nodemailer": "^10.0.10",
     "papaparse": "^5.6.0",
@@ -28,6 +28,7 @@
   "devDependencies": {
     "eslint": "^9.33.0",
     "eslint-config-prettier": "^10.1.8",
+    "exceljs": "^4.4.0",
     "mongodb-memory-server": "^11.2.0",
     "prettier": "^3.6.2"
   }

@@ -10,6 +10,7 @@ import Input from '../components/ui/Input';
 import Select from '../components/ui/Select';
 import EmptyState from '../components/ui/EmptyState';
 import Modal from '../components/ui/Modal';
+import { useConfirmDialog } from '../hooks/useConfirmDialog';
 import PasswordField from '../components/auth/PasswordField';
 import { createUser, fetchUsers, resetUserPassword, updateUser } from '../services/userService';
 import { getStoredAuthUser } from '../services/authService';
@@ -47,6 +48,7 @@ function statusVariant(status) {
 
 export default function UsersPage() {
   const currentAdmin = getStoredAuthUser();
+  const { confirm, dialog } = useConfirmDialog();
   const [users, setUsers] = useState([]);
   const [form, setForm] = useState(initialForm);
   const [createOpen, setCreateOpen] = useState(false);
@@ -181,12 +183,16 @@ export default function UsersPage() {
     }
 
     const currentUser = users.find((user) => user.id === userId);
-    if (
-      currentUser?.status === 'ACTIVE' &&
-      editingUser.status === 'DISABLED' &&
-      !globalThis.confirm(`Are you sure you want to disable access for ${currentUser.name}? The user will immediately be prevented from signing in.`)
-    ) {
-      return;
+    if (currentUser?.status === 'ACTIVE' && editingUser.status === 'DISABLED') {
+      const confirmed = await confirm({
+        title: 'Disable user access?',
+        description: `${currentUser.name} will be immediately prevented from signing in.`,
+        confirmLabel: 'Disable access',
+        destructive: true,
+      });
+      if (!confirmed) {
+        return;
+      }
     }
 
     setSaving(true);
@@ -212,12 +218,17 @@ export default function UsersPage() {
     }
 
     const newStatus = targetUser.status === 'ACTIVE' ? 'DISABLED' : 'ACTIVE';
-    const confirmPrompt =
-      newStatus === 'DISABLED'
-        ? `Are you sure you want to disable platform access for ${targetUser.name}? The user will be immediately locked out.`
-        : `Enable platform access for ${targetUser.name}?`;
+    const disabling = newStatus === 'DISABLED';
 
-    if (!globalThis.confirm(confirmPrompt)) {
+    const confirmed = await confirm({
+      title: disabling ? 'Disable platform access?' : 'Enable platform access?',
+      description: disabling
+        ? `${targetUser.name} will be immediately locked out and unable to sign in.`
+        : `${targetUser.name} will be able to sign in again.`,
+      confirmLabel: disabling ? 'Disable access' : 'Enable access',
+      destructive: disabling,
+    });
+    if (!confirmed) {
       return;
     }
 
@@ -256,8 +267,12 @@ export default function UsersPage() {
       return;
     }
 
-    const confirmFn = typeof window !== 'undefined' && window.confirm ? window.confirm : globalThis.confirm;
-    if (typeof confirmFn === 'function' && !confirmFn(`Are you sure you want to reset the password for ${resettingUser.name}?`)) {
+    const confirmed = await confirm({
+      title: 'Reset user password?',
+      description: `A new password will be set for ${resettingUser.name}. Share it with them securely and ask them to change it after signing in.`,
+      confirmLabel: 'Reset password',
+    });
+    if (!confirmed) {
       return;
     }
 
@@ -383,7 +398,7 @@ export default function UsersPage() {
               <span>Account security policy</span>
             </div>
             <p className="leading-relaxed">
-              Temporary password must be at least 8 characters. Passwords are securely hashed with bcrypt on the server and are never exposed in logs or API responses.
+              Temporary password must be at least 8 characters. Passwords are securely hashed on the server and are never exposed in logs or API responses.
             </p>
           </div>
 
@@ -411,7 +426,7 @@ export default function UsersPage() {
             minLength={8}
             disabled={saving}
             autoComplete="new-password"
-            helperText="Minimum 8 characters. Password is encrypted with bcrypt on the server."
+            helperText="Minimum 8 characters. Password is securely hashed on the server."
             onChange={(event) => setResetPassword(event.target.value)}
           />
           <PasswordField
@@ -584,6 +599,7 @@ export default function UsersPage() {
           )}
         </CardBody>
       </Card>
+      {dialog}
     </Section>
   );
 }

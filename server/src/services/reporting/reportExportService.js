@@ -2,17 +2,126 @@ import { Buffer } from 'node:buffer';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import Papa from 'papaparse';
 import writeExcelFile from 'write-excel-file/node';
 import { buildExportPresentation } from './exportPresentation.js';
+import {
+  buildStyledAnalyticsWorkbook,
+  operationalDetailRows,
+  sanitizeSheetName,
+  valueCell,
+} from './xlsxPresentation.js';
+import {
+  formatNumberForDisplay,
+  numberPolicyDescriptor,
+} from './numberFormatPolicy.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const EXPORTER_PY = path.join(__dirname, 'openpyxl_exporter.py');
 
 const MAX_EXPORT_ROWS = 500;
+
+/**
+ * The optional Python chart exporter is a bounded enhancement. The JavaScript
+ * workbook is always built first and is always returned when the enhancement
+ * cannot be produced, so an export never depends on an external interpreter.
+ */
+const PYTHON_EXPORT_TIMEOUT_MS = 20000;
+const PYTHON_PROBE_TIMEOUT_MS = 10000;
+// The probe looks for the module without importing it, so the check costs a
+// fraction of a second.
+const PYTHON_PROBE_SCRIPT = 'import importlib.util as u; raise SystemExit(0 if u.find_spec("openpyxl") else 1)';
+let cachedPythonCommand;
+let cachedPythonOverride;
+
+/**
+ * Resolves the interpreter used for native Excel charts, or false when none is
+ * usable. The probe runs once per configured override and its result is cached.
+ *
+ * `SMART_METER_PYTHON=off` disables the enhancement entirely, which is how the
+ * test suite proves the export does not need Python.
+ */
+function resolvePythonCommand() {
+  const override = process.env.SMART_METER_PYTHON ?? '';
+  if (cachedPythonOverride === override && cachedPythonCommand !== undefined) return cachedPythonCommand;
+  cachedPythonOverride = override;
+
+  if (override === 'off') {
+    cachedPythonCommand = false;
+    return cachedPythonCommand;
+  }
+
+  const candidates = override ? [override] : ['python', 'python3', 'py'];
+  for (const command of candidates) {
+    try {
+      execFileSync(command, ['-c', PYTHON_PROBE_SCRIPT], { stdio: 'pipe', timeout: PYTHON_PROBE_TIMEOUT_MS });
+      cachedPythonCommand = command;
+      return cachedPythonCommand;
+    } catch {
+      // Try the next candidate.
+    }
+  }
+  cachedPythonCommand = false;
+  return cachedPythonCommand;
+}
+
+/**
+ * True when the optional native chart enhancement can be produced on this
+ * machine. The export never depends on it.
+ */
+export function isNativeChartExportAvailable() {
+  return Boolean(resolvePythonCommand());
+}
+
+/**
+ * Builds the charted workbook with the optional Python exporter.
+ *
+ * @returns {Buffer|null} The charted workbook, or null when the enhancement is
+ * unavailable or fails. A failure never prevents the JavaScript export.
+ */
+function createNativeChartWorkbook(reportData, presentation) {
+  const command = resolvePythonCommand();
+  if (!command) return null;
+
+  const tempId = `xlsx-${crypto.randomUUID()}`;
+  const inPath = path.join(os.tmpdir(), `${tempId}.json`);
+  const outPath = path.join(os.tmpdir(), `${tempId}.xlsx`);
+  try {
+    const report = reportData.report;
+    fs.writeFileSync(
+      inPath,
+      JSON.stringify({
+        ...reportData,
+        numberPolicy: numberPolicyDescriptor(),
+        // The operational metric list is shared, so both workbooks describe the
+        // same figures in the same words.
+        operationalDetail: operationalDetailRows(report.operationalSummary),
+        report: { ...report, presentation: presentation || report.presentation || buildExportPresentation(report) },
+      }),
+      'utf-8',
+    );
+
+    execFileSync(command, [EXPORTER_PY, inPath, outPath], {
+      stdio: 'pipe',
+      timeout: PYTHON_EXPORT_TIMEOUT_MS,
+    });
+    if (fs.existsSync(outPath) && fs.statSync(outPath).size > 1000) {
+      return fs.readFileSync(outPath);
+    }
+    return null;
+  } catch {
+    // Any failure falls back to the JavaScript workbook.
+    return null;
+  } finally {
+    for (const file of [inPath, outPath]) {
+      try { fs.unlinkSync(file); } catch { /* best-effort temporary-file cleanup */ }
+    }
+  }
+}
 
 // Excel opens BOM-less UTF-8 CSVs using the system ANSI code page, which mangles
 // the en dashes and currency symbols these reports contain. Prefix a UTF-8 BOM
@@ -21,13 +130,60 @@ function toCsvBuffer(csv) {
   return Buffer.from(`\uFEFF${csv}`, 'utf8');
 }
 
+// Spreadsheet apps execute a cell that starts with = + - @ (or a tab/CR before
+// one) as a formula. Dataset values and column names are user-controlled, so
+// such text cells are prefixed with an apostrophe, which Excel shows as plain
+// text. Real numbers, including numeric strings such as "-12.5", are untouched.
+const FORMULA_START = /^[=+\-@\t\r]/;
+const NUMERIC_TEXT = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+
+function neutralizeFormula(value) {
+  return typeof value === 'string' && FORMULA_START.test(value) && !NUMERIC_TEXT.test(value)
+    ? `'${value}`
+    : value;
+}
+
+function neutralizeRow(row) {
+  if (Array.isArray(row)) return row.map(neutralizeFormula);
+  if (row && typeof row === 'object') {
+    return Object.fromEntries(Object.entries(row).map(([key, value]) => [key, neutralizeFormula(value)]));
+  }
+  return neutralizeFormula(row);
+}
+
+/** Papa.unparse for every export, with formula injection neutralised. */
+function unparseCsv(input) {
+  if (Array.isArray(input)) return Papa.unparse(input.map(neutralizeRow));
+  return Papa.unparse({
+    ...input,
+    fields: input.fields?.map(neutralizeFormula),
+    data: input.data?.map(neutralizeRow),
+  });
+}
+
 export function createReportCsv(reportData) {
   if (reportData.header?.reportType === 'analytics') {
     return buildAnalyticsCsv(reportData.report);
   }
+  if (reportData.header?.reportType === 'reconciliation') {
+    return buildReconciliationCsv(reportData.report);
+  }
+  if (reportData.header?.reportType === 'multi-source') {
+    return buildMultiSourceCsv(reportData.report);
+  }
   const sheets = buildWorkbook(reportData);
-  const csv = Papa.unparse(sheets[0]?.data || []);
+  const csv = unparseCsv(sheetValues(sheets[0]));
   return toCsvBuffer(csv);
+}
+
+/**
+ * The plain values of a sheet, without the cell styling, so a CSV export holds
+ * readable values rather than spreadsheet cell objects.
+ */
+function sheetValues(sheet) {
+  return (sheet?.data || []).map((row) => row.map((cell) => (
+    cell && typeof cell === 'object' && 'value' in cell ? cell.value : cell
+  )));
 }
 
 export function createSummaryCsv(reportData) {
@@ -43,6 +199,12 @@ export function createSummaryCsv(reportData) {
   }
   if (report.dateRange) {
     rows.push(['Date Range', report.dateRange, 'period', 'Observed temporal range']);
+  }
+
+  // The dashboard summary carries its own metric set, which the exports must
+  // publish rather than leave out.
+  if (report.kpis) {
+    rows.push(...dashboardMetricRows(report.kpis, report.population));
   }
 
   if (op) {
@@ -62,7 +224,7 @@ export function createSummaryCsv(reportData) {
     rows.push(['SOV Stuck Meters', op.sovStuckCount, 'meters', 'Meters whose latest valve status is SOV Stuck']);
     rows.push(['SOV Status Unrecognized', op.sovUnknownCount ?? 0, 'meters', 'Meters whose latest SOV status is outside the verified set of states']);
     rows.push(['Unmeasured Signal Meters', op.unmeasuredSignalCount, 'meters', 'Meters whose latest RSSI raw reading is the zero placeholder, meaning no measurement was recorded']);
-    rows.push(['Tamper-Affected Meters', op.tamperAlertMetersCount, 'meters', 'Distinct meters with at least one non-zero tamper indicator']);
+    rows.push(['Tamper-Affected Meters', op.tamperAlertMetersCount, 'meters', 'Distinct meters with a non-zero tamper counter on at least one record in the observed period']);
     rows.push(['Tamper Indicator Rows', op.tamperIndicatorRowCount, 'rows', 'Telemetry records carrying a non-zero tamper indicator. Tamper columns are cumulative counters, so this is not a verified event count.']);
   }
 
@@ -80,44 +242,44 @@ export function createSummaryCsv(reportData) {
     rows.push([definition.title, val, unit, definition.description || `Key Performance Indicator for ${field || 'records'}`]);
   });
 
-  const csv = Papa.unparse({
+  const csv = unparseCsv({
     fields: ['Metric', 'Value', 'Unit', 'Description'],
     data: rows,
   });
   return toCsvBuffer(csv);
 }
 
-export async function createReportXlsx(reportData) {
-  if (reportData.header?.reportType === 'analytics') {
-    const tempId = `xlsx-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    const inPath = path.join(os.tmpdir(), `${tempId}.json`);
-    const outPath = path.join(os.tmpdir(), `${tempId}.xlsx`);
-    try {
-      const report = reportData.report;
-      fs.writeFileSync(inPath, JSON.stringify({ ...reportData, report: { ...report, presentation: report.presentation || buildExportPresentation(report) } }), 'utf-8');
+/**
+ * Creates the XLSX export.
+ *
+ * The JavaScript writer is the primary implementation and always produces a
+ * complete, styled workbook. Native Excel charts are an optional enhancement
+ * that requires an external interpreter; they are requested explicitly with
+ * `nativeCharts: true`, and if the interpreter is missing or fails, the
+ * JavaScript workbook is returned instead.
+ *
+ * @param {object} reportData The report envelope.
+ * @param {{nativeCharts?: boolean}} [options] Set `nativeCharts: true` to try
+ *   the optional charted variant.
+ */
+export async function createReportXlsx(reportData, options = {}) {
+  if (!reportData?.report) {
+    throw new Error('An export requires a report body.');
+  }
+  const useNativeCharts = options.nativeCharts === true;
+  const report = reportData.report || {};
+  const presentation = report.presentation || buildExportPresentation(report);
 
-      const pyCommands = ['py', 'python', 'python3'];
-      for (const cmd of pyCommands) {
-        try {
-          execFileSync(cmd, [EXPORTER_PY, inPath, outPath], { stdio: 'pipe', timeout: 30000 });
-          if (fs.existsSync(outPath) && fs.statSync(outPath).size > 1000) {
-            return fs.readFileSync(outPath);
-          }
-        } catch {
-          // try next command
-        }
-      }
+  // The JavaScript workbook is built first, so it exists before any optional
+  // enhancement is attempted.
+  const workbook = buildWorkbook({ ...reportData, report: { ...report, presentation } });
 
-      throw new Error('Dashboard XLSX generation failed. A working Python installation with openpyxl is required.');
-    } finally {
-      for (const file of [inPath, outPath]) {
-        try { fs.unlinkSync(file); } catch { /* best-effort temporary-file cleanup */ }
-      }
-    }
+  if (useNativeCharts && reportData.header?.reportType === 'analytics') {
+    const charted = createNativeChartWorkbook({ ...reportData, report: { ...report, presentation } }, presentation);
+    if (charted) return charted;
   }
 
-  const sheets = buildWorkbook(reportData);
-  return writeExcelFile(sheets).toBuffer();
+  return writeExcelFile(workbook).toBuffer();
 }
 
 export function getExportFilename(reportData, format = 'csv') {
@@ -126,6 +288,8 @@ export function getExportFilename(reportData, format = 'csv') {
   const name = sanitizeFilePart(
     reportData.report?.dataset?.originalName ||
     reportData.report?.leftUpload?.originalName ||
+    (reportData.header?.reportType === 'reconciliation' ? reportData.report?.title : undefined) ||
+    (reportData.header?.reportType === 'multi-source' ? reportData.report?.title : undefined) ||
     'dashboard'
   );
   return `${app}-${type}-${name}.${format}`;
@@ -166,19 +330,7 @@ export function getSectionDisplayName(sectionKey) {
   }
 }
 
-export function getSupportingSheetName(sectionKey) {
-  switch (sectionKey) {
-    case 'overview': return 'Overview Data';
-    case 'consumption': return 'Consumption Data';
-    case 'health': return 'Health Data';
-    case 'events': return 'Events Data';
-    case 'operations': return 'Operations Data';
-    case 'data_quality': return 'Data Quality';
-    default: return 'Supporting Data';
-  }
-}
-
-function buildAnalyticsCsv(report) {
+export function buildAnalyticsCsv(report) {
   const headers = [
     'Section',
     'Visualization',
@@ -244,13 +396,20 @@ function buildAnalyticsCsv(report) {
     });
   });
 
-  const csv = Papa.unparse({ fields: headers, data: rows });
+  const csv = unparseCsv({ fields: headers, data: rows });
   return toCsvBuffer(csv);
 }
 
 function buildWorkbook(reportData) {
-  const workbook = [];
   const { header, report } = reportData;
+
+  // The analytics export has its own styled workbook: KPI cards, section
+  // bands, prose and supporting data sheets.
+  if (header.reportType === 'analytics') {
+    return buildStyledAnalyticsWorkbook(reportData, report.presentation);
+  }
+
+  const workbook = [];
   const metadataRows = buildMetadataRows(
     header,
     report.dataset || report.leftUpload,
@@ -271,8 +430,11 @@ function buildWorkbook(reportData) {
     case 'dashboard':
       buildDashboardWorkbook(workbook, report, metadataRows);
       break;
-    case 'analytics':
-      buildAnalyticsWorkbook(workbook, report, metadataRows);
+    case 'reconciliation':
+      buildReconciliationWorkbook(workbook, report, metadataRows);
+      break;
+    case 'multi-source':
+      buildMultiSourceWorkbook(workbook, report, metadataRows);
       break;
     default:
       addSheet(workbook, 'Report', metadataRows);
@@ -437,15 +599,42 @@ function buildSchemaComparisonWorkbook(workbook, report, metadataRows) {
   addSheet(workbook, 'Schema Comparison', rows);
 }
 
+/**
+ * The dashboard summary metrics, shared by the XLSX and CSV exports so both
+ * report the same figures with the same wording.
+ */
+/**
+ * The dashboard metric list. Every row states the population it describes, so
+ * a figure from the whole scope is never read as a figure from the summary
+ * window. A figure that is unavailable is shown as a dash, never as zero.
+ */
+function dashboardMetricRows(kpis, population) {
+  const scopeLabel = population?.scope?.label || 'all datasets available to the signed-in user';
+  const windowLabel = population?.window?.label || 'the most recent datasets';
+  const profiled = population?.window?.processed ?? kpis.parsedDatasets ?? 0;
+  const shown = (value) => (value === null || value === undefined ? '—' : value);
+
+  return [
+    ['Total Datasets', shown(kpis.totalDatasets), 'datasets', `Population: ${scopeLabel}.`],
+    ['Stored Successfully', shown(kpis.storedDatasets), 'datasets', `Population: ${scopeLabel}. Datasets stored without an upload failure.`],
+    ['Failed Uploads', shown(kpis.failedUploads), 'uploads', `Population: ${scopeLabel}. Datasets whose upload failed.`],
+    ['Total Volume', shown(kpis.totalVolume), 'bytes', `Population: ${scopeLabel}. ${kpis.totalVolumeLabel || 'Total uploaded size.'}`],
+    ['Datasets Profiled', shown(kpis.parsedDatasets), 'datasets', `Population: ${windowLabel}. Datasets that could be profiled.`],
+    ['Datasets Not Profiled', shown(kpis.datasetsNotProfiled), 'datasets', `Population: ${windowLabel}. Datasets that could not be included; they are excluded from the totals rather than counted as zero.`],
+    ['Total Rows', shown(kpis.totalRows), 'rows', `Population: ${windowLabel}. Rows summed over the ${profiled} profiled dataset(s).`],
+    ['Total Columns', shown(kpis.totalColumns), 'columns', `Population: ${windowLabel}. Columns summed over the ${profiled} profiled dataset(s).`],
+    ['Average Quality Score', shown(kpis.averageQualityScore), '%', `Population: ${windowLabel}. Mean quality of the profiled datasets. Unavailable when no dataset could be profiled.`],
+    ['Average Completeness', shown(kpis.averageCompleteness), '%', `Population: ${windowLabel}. Mean completeness of the profiled datasets. Unavailable when no dataset could be profiled.`],
+  ];
+}
+
 function buildDashboardWorkbook(workbook, report, metadataRows) {
   const rows = [...metadataRows];
 
-  if (report.summaryMetrics) {
+  if (report.kpis) {
     rows.push(['Platform Overview Metrics']);
-    rows.push(['Total Uploads', report.summaryMetrics.totalUploads || 0]);
-    rows.push(['Total Rows', report.summaryMetrics.totalRows || 0]);
-    rows.push(['Total Volume (Bytes)', report.summaryMetrics.totalVolume || 0]);
-    rows.push(['Average Quality Score', `${report.summaryMetrics.averageQualityScore || 0}%`]);
+    rows.push(['Metric', 'Value', 'Unit', 'Detail']);
+    rows.push(...dashboardMetricRows(report.kpis, report.population));
     rows.push([]);
   }
 
@@ -465,187 +654,28 @@ function buildDashboardWorkbook(workbook, report, metadataRows) {
   addSheet(workbook, 'Dashboard', rows);
 }
 
-function buildAnalyticsWorkbook(workbook, report, _metadataRows) {
-  // 1. Sheet 1: Dashboard
-  const dashboardRows = [
-    ['Smart Meter Analytics Platform — Analytical Dashboard'],
-    [],
-    ['Report Information'],
-    ['Dataset', report.dataset.originalName],
-    ['Sheet', report.sheetName],
-    ['Rows', report.dataset.rowCount],
-    ['Columns', report.dataset.columnCount],
-    ['Date Range', report.dateRange || 'N/A'],
-    ['Quality Score', report.qualityScore == null ? 'N/A' : `${report.qualityScore}%`],
-    [],
-  ];
-
-  const op = report.operationalSummary;
-  if (op) {
-    const t = op.thresholds || {};
-    dashboardRows.push(['Smart Meter Operational Observed Fleet Summary']);
-    dashboardRows.push(['Metric', 'Value', 'Unit', 'Detail']);
-    dashboardRows.push(['Observed Meters', op.observedMeters, 'meters', 'Distinct meters sending telemetry in the observed period. Not the installed fleet.']);
-    dashboardRows.push(['Active Reporting Observed Meters', op.activeReportingMeters, 'meters', `Observed meters reporting on latest available date (${op.reportingDate})`]);
-    dashboardRows.push(['Observed Reporting Rate', `${op.activeReportingPercentage}%`, '%', 'Share of the observed population reporting on the latest available date']);
-    if (t.LOW_BATTERY_V != null) {
-      dashboardRows.push([`Low Battery (< ${t.LOW_BATTERY_V}V)`, op.lowBatteryCount, 'meters', `Latest battery voltage below ${t.LOW_BATTERY_V} V`]);
-    }
-    if (t.LOW_ACCOUNT_BALANCE_INR != null) {
-      dashboardRows.push([`Low Account Balance (< Rs ${t.LOW_ACCOUNT_BALANCE_INR})`, op.lowBalanceCount, 'meters', `Latest account balance below Rs ${t.LOW_ACCOUNT_BALANCE_INR}`]);
-    }
-    if (t.E_BALANCE_ACTIVE_INR != null) {
-      dashboardRows.push([`Active E-Balance (< Rs ${t.E_BALANCE_ACTIVE_INR})`, op.eBalanceCount, 'meters', `Latest E-Balance below Rs ${t.E_BALANCE_ACTIVE_INR}`]);
-    }
-    dashboardRows.push(['SOV Stuck Meters', op.sovStuckCount, 'meters', 'Latest valve status is SOV Stuck']);
-    dashboardRows.push(['SOV Status Unrecognized', op.sovUnknownCount ?? 0, 'meters', 'Latest SOV status outside the verified set of states']);
-    dashboardRows.push(['Unmeasured Signal Meters', op.unmeasuredSignalCount, 'meters', 'Latest RSSI raw reading is the zero placeholder (no measurement recorded)']);
-    dashboardRows.push(['Tamper-Affected Meters', op.tamperAlertMetersCount, 'meters', 'Distinct meters with at least one non-zero tamper indicator']);
-    dashboardRows.push(['Tamper Indicator Rows', op.tamperIndicatorRowCount, 'rows', 'Records carrying a non-zero tamper indicator. Counter semantics unresolved; not a verified event count.']);
-    dashboardRows.push([]);
-  }
-
-  // KPI Block
-  const kpiVisuals = (report.visuals || []).filter(({ definition }) => definition.type === 'kpi');
-  if (kpiVisuals.length) {
-    dashboardRows.push(['Key Performance Indicators']);
-    dashboardRows.push(['Metric', 'Value', 'Aggregation', 'Field']);
-    kpiVisuals.forEach(({ definition, result }) => {
-      const val = result.data?.[0]?.value ?? 'N/A';
-      dashboardRows.push([definition.title, val, definition.aggregation || 'N/A', definition.yField || definition.xField || 'N/A']);
-    });
-    dashboardRows.push([]);
-  }
-
-  // Group non-KPI visuals by section
-  const sectionOrder = ['overview', 'consumption', 'health', 'events', 'operations', 'data_quality'];
-  const grouped = {};
-  sectionOrder.forEach((key) => {
-    grouped[key] = [];
-  });
-
-  (report.visuals || []).forEach((item) => {
-    const sec = resolveVisualSection(item.definition);
-    if (!grouped[sec]) grouped[sec] = [];
-    grouped[sec].push(item);
-  });
-
-  sectionOrder.forEach((secKey) => {
-    const items = grouped[secKey] || [];
-    if (!items.length) return;
-    const secName = getSectionDisplayName(secKey);
-    const supportingSheet = getSupportingSheetName(secKey);
-
-    dashboardRows.push([`=== ${secName.toUpperCase()} ===`]);
-    dashboardRows.push([`Supporting Data Sheet: '${supportingSheet}'`]);
-    dashboardRows.push([]);
-
-    items.forEach(({ definition, result }) => {
-      dashboardRows.push(['Visualization', definition.title]);
-      dashboardRows.push(['Type', definition.type]);
-      dashboardRows.push(['Description', definition.description || 'Automated analytical visualization.']);
-      dashboardRows.push(['Dimension', definition.xField || 'N/A']);
-      dashboardRows.push(['Metric', definition.yField || 'N/A']);
-      dashboardRows.push(['Aggregation', definition.aggregation || 'N/A']);
-
-      const data = result.data || [];
-      if (data.length > 0 && definition.type !== 'kpi') {
-        dashboardRows.push(['Top / Sample Values']);
-        dashboardRows.push(['Category', 'Value']);
-        data.slice(0, 5).forEach((row) => {
-          const category = row.legend ? `${row.x ?? row.label ?? ''} (${row.legend})` : (row.x ?? row.label ?? '');
-          const value = row.value ?? row.y ?? '';
-          dashboardRows.push([category, value]);
-        });
-      }
-      dashboardRows.push([]);
-    });
-  });
-
-  addSheet(workbook, 'Dashboard', dashboardRows);
-
-  // 2. Supporting Data Sheets per section
-  sectionOrder.forEach((secKey) => {
-    const items = (grouped[secKey] || []).filter(({ definition }) => definition.type !== 'kpi');
-    if (!items.length) return;
-
-    const sheetTitle = getSupportingSheetName(secKey);
-    const sheetRows = [
-      [`${getSectionDisplayName(secKey)} — Analytical Data`],
-      ['Dataset', report.dataset.originalName],
-      ['Sheet', report.sheetName],
-      [],
-    ];
-
-    items.forEach(({ definition, result }) => {
-      sheetRows.push([`Visual: ${definition.title}`]);
-      sheetRows.push([`Type: ${definition.type}`, `Aggregation: ${definition.aggregation || 'N/A'}`, `Field: ${definition.yField || definition.xField || 'N/A'}`]);
-      sheetRows.push(['Category / Dimension', 'Value']);
-
-      const data = result.data || [];
-      if (!data.length) {
-        sheetRows.push(['No data returned', '']);
-      } else if (definition.type === 'histogram') {
-        data.slice(0, MAX_EXPORT_ROWS).forEach((bin) => {
-          sheetRows.push([bin.label || `${bin.x} - ${bin.end}`, bin.value]);
-        });
-      } else if (definition.type === 'scatter') {
-        data.slice(0, MAX_EXPORT_ROWS).forEach((pt) => {
-          sheetRows.push([pt.x, pt.y]);
-        });
-      } else if (definition.type === 'table') {
-        data.slice(0, MAX_EXPORT_ROWS).forEach((item, idx) => {
-          Object.entries(item).forEach(([k, v]) => {
-            sheetRows.push([`Row ${idx + 1}: ${k}`, v]);
-          });
-        });
-      } else {
-        data.slice(0, MAX_EXPORT_ROWS).forEach((row) => {
-          const cat = row.legend ? `${row.x ?? row.label ?? ''} (${row.legend})` : (row.x ?? row.label ?? '');
-          sheetRows.push([cat, row.value ?? row.y ?? '']);
-        });
-      }
-      sheetRows.push([]);
-      sheetRows.push([]);
-    });
-
-    addSheet(workbook, sheetTitle, sheetRows);
-  });
-
-  if (op?.exceptions?.length) {
-    const exRows = [
-      ['Smart Meter Operational Exceptions & Attention Required'],
-      ['Reporting Date', op.reportingDate],
-      ['Observed Meters', op.observedMeters],
-      ['Meters Requiring Review', op.exceptionCount ?? op.exceptions.length],
-      [],
-      ['Meter ID', 'Latest Date/Time', 'SOV Status', 'Battery Voltage (V)', 'RSSI (raw)', 'Temp (degC)', 'Account Balance (Rs)', 'E-Balance (Rs)', 'Gas (m3)', 'Flagged Issues'],
-    ];
-    op.exceptions.forEach((row) => {
-      exRows.push([
-        row.meterId,
-        row.latestDateTime,
-        row.sovStatus,
-        row.batteryVoltage,
-        row.rssi,
-        row.temperature,
-        row.accountBalance,
-        row.eBalance,
-        row.gasConsumption,
-        (row.flags || []).join('; '),
-      ]);
-    });
-    addSheet(workbook, 'Exceptions', exRows);
-  }
-}
-
 function visualExportRows(visuals) {
   if (!visuals.length) return [];
   return [[], ['Current Visual Summaries'], ['Title', 'Configuration', 'Returned Values'], ...visuals.slice(0, 8).map(({ definition, result }) => [
     definition.title,
     describeVisual(definition),
-    (result.data || []).slice(0, 10).map((row) => JSON.stringify(row)).join(' | '),
+    (result.data || []).slice(0, 10).map((row) => readableValue(row)).join(' | '),
   ])];
+}
+
+/**
+ * A readable rendering of a value. Numbers use the shared precision policy and
+ * nested objects are expanded into labelled pairs, so an exported cell never
+ * contains a serialized JSON object.
+ */
+function readableValue(value) {
+  if (value === null || value === undefined) return '';
+  if (typeof value === 'number') return formatNumberForDisplay(value);
+  if (value instanceof Date) return value.toISOString();
+  if (typeof value === 'object') {
+    return Object.entries(value).map(([key, entry]) => `${key}=${readableValue(entry)}`).join(', ');
+  }
+  return String(value);
 }
 
 function describeVisual(definition) {
@@ -660,27 +690,8 @@ function formatFilters(filters) {
 function addSheet(workbook, name, rows) {
   workbook.push({
     sheet: sanitizeSheetName(name),
-    data: rows.map((row) => row.map((value) => normalizeCellValue(value))),
+    data: rows.map((row) => row.map((value) => valueCell(value))),
   });
-}
-
-function normalizeCellValue(value) {
-  if (value === null || value === undefined) {
-    return '';
-  }
-  if (value instanceof Date) {
-    return value.toISOString();
-  }
-  if (typeof value === 'number' || typeof value === 'boolean' || typeof value === 'string') {
-    return value;
-  }
-  return String(value);
-}
-
-function sanitizeSheetName(name) {
-  return String(name || 'Sheet')
-    .replace(/[\\/?*:[\]]/g, '-')
-    .slice(0, 31) || 'Sheet';
 }
 
 function sanitizeFilePart(value) {
@@ -690,4 +701,345 @@ function sanitizeFilePart(value) {
     .replace(/-+/g, '-')
     .replace(/^-|-$/g, '')
     .toLowerCase() || 'report';
+}
+
+// ---------------------------------------------------------------------------
+// RECONCILIATION REPORT
+// ---------------------------------------------------------------------------
+
+const RECONCILIATION_SECTION_LABELS = {
+  execSummary: 'Executive summary',
+  reconciliation: 'Installed vs. telemetry reconciliation',
+  hesSummary: 'HES communication summary',
+  unobservedMeters: 'Meters not observed in the selected period',
+  exceptionDetails: 'Meter-level exception details',
+  registrationAppendix: 'Registration records appendix',
+};
+
+function buildReconciliationWorkbook(workbook, report, metadataRows) {
+  const selected = new Set(report.selectedSections || []);
+
+  const execRows = [...metadataRows];
+  execRows.push(['Report Status', report.status]);
+  execRows.push([
+    'Observation Period',
+    report.sources?.telemetry?.selectedPeriod
+      ? `${report.sources.telemetry.selectedPeriod.from || '…'} → ${report.sources.telemetry.selectedPeriod.to || '…'}`
+      : 'All dates',
+  ]);
+  execRows.push([]);
+  execRows.push(...reconciliationMetricRows(report));
+  execRows.push([]);
+  execRows.push(['Selected Sources']);
+  execRows.push(['Role', 'Dataset', 'Worksheet', 'Fields']);
+  for (const [role, source] of Object.entries(report.sources || {})) {
+    if (!source) continue;
+    execRows.push([role, source.originalName, source.worksheet, describeSourceFields(source.selectedFields)]);
+  }
+  execRows.push([]);
+  execRows.push(['Warnings']);
+  execRows.push(['Code', 'Message']);
+  if (report.warnings?.length) {
+    report.warnings.forEach((warning) => execRows.push([warning.code, warning.message]));
+  } else {
+    execRows.push(['—', 'No warnings were reported.']);
+  }
+  execRows.push([]);
+  execRows.push([report.completenessNote || '']);
+  addSheet(workbook, 'Executive Summary', execRows);
+
+  if (selected.has('reconciliation')) {
+    const rows = [
+      [RECONCILIATION_SECTION_LABELS.reconciliation],
+      [],
+      ...reconciliationMetricRows(report),
+      [],
+      ['Mapping confirmed by user', report.mappingConfirmation?.confirmed ? 'yes' : 'no'],
+      ['Mapping explanation', report.mappingConfirmation?.explanation || ''],
+    ];
+    addSheet(workbook, 'Reconciliation', rows);
+  }
+
+  if (selected.has('hesSummary')) {
+    const hes = report.sources?.hes?.summary || null;
+    const rows = [[RECONCILIATION_SECTION_LABELS.hesSummary], []];
+    if (!hes) {
+      rows.push(['HES source unavailable.']);
+    } else {
+      rows.push(['Metric', 'Value']);
+      rows.push(['Level', hes.level === 'meter_level' ? 'Meter level (per-meter status)' : 'Fleet aggregate (daily totals)']);
+      rows.push(['Latest reporting date', hes.latestDate ?? '—']);
+      rows.push(['Installed (HES)', hes.counts?.installed ?? '—']);
+      rows.push(['Communicating', hes.counts?.communicating ?? '—']);
+      rows.push(['Non-communicating', hes.counts?.nonCommunicating ?? '—']);
+      rows.push([]);
+      rows.push([
+        'Note',
+        hes.level === 'meter_level'
+          ? 'Per-meter HES status comes from meter-level rows; fleet aggregate counts are not applicable.'
+          : 'Fleet aggregates describe the whole site on the latest date; they are never assigned to individual meters.',
+      ]);
+    }
+    addSheet(workbook, 'HES Communication', rows);
+  }
+
+  if (selected.has('unobservedMeters')) {
+    const rows = [
+      [`${RECONCILIATION_SECTION_LABELS.unobservedMeters} (${report.detailCounts?.unobservedMeters ?? 0} total)`],
+      [report.completenessNote || ''],
+      [],
+      ['Meter ID'],
+      ...report.unobservedMeterIds.map((meterId) => [meterId]),
+    ];
+    addSheet(workbook, 'Unobserved Meters', rows);
+  }
+
+  if (selected.has('exceptionDetails')) {
+    const rows = [
+      [`${RECONCILIATION_SECTION_LABELS.exceptionDetails} (${report.detailCounts?.exceptions ?? 0} total)`],
+      [],
+      ['Meter ID', 'Classification', 'Installation date', 'Installation records', 'Conflicting installation record', 'Telemetry first seen', 'Telemetry last seen'],
+      ...report.exceptions.map((row) => [
+        row.meterId,
+        row.classification === 'installed_not_observed' ? 'Installed, not observed' : 'Telemetry only',
+        row.installedOn ?? '',
+        row.installationRecordCount ?? '',
+        row.conflictingInstallationRecord ? 'yes' : 'no',
+        row.telemetryFirstSeen ?? '',
+        row.telemetryLastSeen ?? '',
+      ]),
+    ];
+    addSheet(workbook, 'Exception Details', rows);
+  }
+
+  if (selected.has('registrationAppendix')) {
+    const registration = report.sources?.registration?.summary || null;
+    const rows = [[RECONCILIATION_SECTION_LABELS.registrationAppendix], []];
+    if (!registration) {
+      rows.push(['Registration source unavailable.']);
+    } else {
+      rows.push(['Metric', 'Value']);
+      rows.push(['Distinct meter numbers', registration.distinctMeterNumbers ?? '—']);
+      rows.push(['Valid ID records', registration.validIdRecords ?? '—']);
+      rows.push([]);
+      rows.push(['Note', 'Registration is supplementary and unlinked; it does not change installed-fleet, HES or telemetry totals.']);
+    }
+    addSheet(workbook, 'Registration Appendix', rows);
+  }
+}
+
+function reconciliationMetricRows(report) {
+  const matching = report.matching || {};
+  return [
+    ['Metric', 'Value', 'Detail'],
+    ['Unique installed meters', matching.uniqueInstalledMeters ?? '—', ''],
+    ['Unique telemetry-observed meters', matching.uniqueTelemetryMeters ?? '—', ''],
+    ['Matched installed meters', matching.matchedInstalledMeters ?? '—', ''],
+    ['Installed, not observed', matching.installedNotObserved ?? '—', ''],
+    ['Telemetry-only meters', matching.telemetryOnlyMeters ?? '—', ''],
+    [
+      'Match rate',
+      matching.matchPercentage == null ? '—' : `${matching.matchPercentage}%`,
+      `denominator: ${matching.matchPercentageDenominator || 'unique_installed_meters'}`,
+    ],
+    ['Match quality', matching.matchQuality ?? '—', ''],
+    ['Mapping status', matching.status ?? '—', matching.trusted === false ? 'counts not fully trusted' : ''],
+    ['Identity confirmed by user', matching.identityConfirmed ? 'yes' : 'no', ''],
+  ];
+}
+
+function describeSourceFields(fields) {
+  if (!fields || typeof fields !== 'object') return '';
+  return Object.entries(fields)
+    .filter(([, value]) => value)
+    .map(([key, value]) => `${key}: ${value}`)
+    .join(', ');
+}
+
+function buildReconciliationCsv(report) {
+  const rows = [];
+  const labelOf = (sectionId) => RECONCILIATION_SECTION_LABELS[sectionId] || sectionId;
+  const push = (section, item, value, detail = '') => rows.push([section, item, value ?? '', detail]);
+
+  push('Report', 'Title', report.title);
+  push('Report', 'Status', report.status);
+  push('Report', 'Generated At', report.generatedAt);
+  push('Report', 'Observation Period',
+    report.sources?.telemetry?.selectedPeriod
+      ? `${report.sources.telemetry.selectedPeriod.from || '…'} → ${report.sources.telemetry.selectedPeriod.to || '…'}`
+      : 'All dates');
+  push('Report', 'Note', 'Flat export: one row per item. Section structure is preserved in the Section column; PDF and XLSX keep the full layout.');
+
+  const selected = report.selectedSections || [];
+
+  if (selected.includes('execSummary') || selected.includes('reconciliation')) {
+    const matching = report.matching || {};
+    const section = labelOf('reconciliation');
+    push(labelOf('execSummary'), 'Overall status', report.status);
+    push(section, 'Unique installed meters', matching.uniqueInstalledMeters);
+    push(section, 'Unique telemetry-observed meters', matching.uniqueTelemetryMeters);
+    push(section, 'Matched installed meters', matching.matchedInstalledMeters);
+    push(section, 'Installed, not observed', matching.installedNotObserved);
+    push(section, 'Telemetry-only meters', matching.telemetryOnlyMeters);
+    push(section, 'Match rate', matching.matchPercentage == null ? '—' : `${matching.matchPercentage}%`,
+      `denominator: ${matching.matchPercentageDenominator || 'unique_installed_meters'}`);
+    push(section, 'Match quality', matching.matchQuality);
+    push(section, 'Identity confirmed by user', matching.identityConfirmed ? 'yes' : 'no');
+  }
+
+  if (selected.includes('hesSummary')) {
+    const hes = report.sources?.hes?.summary || null;
+    const section = labelOf('hesSummary');
+    if (!hes) {
+      push(section, 'HES source', 'unavailable');
+    } else {
+      push(section, 'Level', hes.level);
+      push(section, 'Latest reporting date', hes.latestDate ?? '—');
+      push(section, 'Installed (HES)', hes.counts?.installed ?? '—');
+      push(section, 'Communicating', hes.counts?.communicating ?? '—');
+      push(section, 'Non-communicating', hes.counts?.nonCommunicating ?? '—');
+      push(section, 'Note',
+        hes.level === 'meter_level'
+          ? 'Per-meter HES status; fleet aggregate counts are not applicable.'
+          : 'Fleet aggregates are never assigned to individual meters.');
+    }
+  }
+
+  if (selected.includes('unobservedMeters')) {
+    const section = labelOf('unobservedMeters');
+    for (const meterId of report.unobservedMeterIds) {
+      push(section, meterId, 'not_observed', 'Installed meter with no telemetry observation in the selected period');
+    }
+  }
+
+  if (selected.includes('exceptionDetails')) {
+    const section = labelOf('exceptionDetails');
+    for (const row of report.exceptions) {
+      push(section, row.meterId, row.classification,
+        [
+          row.installedOn ? `installed_on=${row.installedOn}` : null,
+          row.installationRecordCount != null ? `installation_rows=${row.installationRecordCount}` : null,
+          row.conflictingInstallationRecord ? 'conflicting_installation=yes' : null,
+          row.telemetryFirstSeen ? `first_seen=${row.telemetryFirstSeen}` : null,
+          row.telemetryLastSeen ? `last_seen=${row.telemetryLastSeen}` : null,
+        ].filter(Boolean).join('; '));
+    }
+  }
+
+  if (selected.includes('registrationAppendix')) {
+    const registration = report.sources?.registration?.summary || null;
+    const section = labelOf('registrationAppendix');
+    if (!registration) {
+      push(section, 'Registration source', 'unavailable');
+    } else {
+      push(section, 'Distinct meter numbers', registration.distinctMeterNumbers);
+      push(section, 'Valid ID records', registration.validIdRecords);
+      push(section, 'Note', 'Supplementary and unlinked; does not change installed, HES or telemetry totals.');
+    }
+  }
+
+  (report.warnings || []).forEach((warning) => {
+    push('Warnings', warning.code, warning.message, warning.section || '');
+  });
+
+  const csv = unparseCsv({ fields: ['Section', 'Item', 'Value', 'Detail'], data: rows });
+  return toCsvBuffer(csv);
+}
+
+function selectedMultiSources(report) {
+  const selected = new Set(report.selectedSections || []);
+  return Object.entries(report.sources || {})
+    .filter(([key]) => selected.has(key))
+    .map(([, source]) => source);
+}
+
+function multiSourceDateLabel(source) {
+  if (source.appliedDateRange) {
+    return `${source.appliedDateRange.from || '…'} → ${source.appliedDateRange.to || '…'}`;
+  }
+  if (source.dateRange) {
+    return `${source.dateRange.from} → ${source.dateRange.to}`;
+  }
+  return 'All dates';
+}
+
+function buildMultiSourceWorkbook(workbook, report, metadataRows) {
+  const sources = selectedMultiSources(report);
+  const overview = [...metadataRows];
+  overview.push(['Report Status', report.status]);
+  overview.push(['Sources included', String(sources.length)]);
+  overview.push([]);
+  overview.push(['Source', 'Dataset', 'Worksheet', 'Reported records', 'Date range']);
+  sources.forEach((source, index) => {
+    overview.push([
+      `Source ${index + 1}`,
+      source.originalName,
+      source.worksheet,
+      source.reportedRecords ?? '',
+      multiSourceDateLabel(source),
+    ]);
+  });
+  overview.push([]);
+  overview.push([report.completenessNote || '']);
+  addSheet(workbook, 'Overview', overview);
+
+  const usedSheetNames = new Set(['Overview']);
+  sources.forEach((source, index) => {
+    const rows = [
+      [`Source ${index + 1}: ${source.originalName} › ${source.worksheet}`],
+      [],
+      ['Metric', 'Value'],
+      ['Dataset', source.originalName],
+      ['Worksheet', source.worksheet],
+      ['Reported records', source.reportedRecords ?? ''],
+      ['Scanned records', source.scannedRecords ?? ''],
+      ['Blank records excluded from details', source.blankRecords ?? ''],
+      ['Unresolvable dates', source.invalidDateRecords ?? ''],
+      ['Date range', multiSourceDateLabel(source)],
+      [],
+      ['Column', 'Inferred type'],
+      ...source.columns.map((column) => [column.label || column.key, column.inferredType || '']),
+    ];
+    let sheetName = `Source ${index + 1}`;
+    let suffix = 1;
+    while (usedSheetNames.has(sheetName)) {
+      suffix += 1;
+      sheetName = `Source ${index + 1}-${suffix}`;
+    }
+    usedSheetNames.add(sheetName);
+    addSheet(workbook, sheetName, rows);
+  });
+}
+
+function buildMultiSourceCsv(report) {
+  const rows = [];
+  const push = (section, item, value, detail = '') => rows.push([section, item, value ?? '', detail]);
+  const sources = selectedMultiSources(report);
+
+  push('Report', 'Title', report.title);
+  push('Report', 'Status', report.status);
+  push('Report', 'Generated At', report.generatedAt);
+  push('Report', 'Sources included', sources.length);
+  push('Report', 'Note', 'Flat export: one row per item. Sources remain separate; no combined population is calculated.');
+
+  sources.forEach((source, index) => {
+    const section = `Source ${index + 1}: ${source.originalName} › ${source.worksheet}`;
+    push(section, 'Dataset', source.originalName);
+    push(section, 'Worksheet', source.worksheet);
+    push(section, 'Reported records', source.reportedRecords);
+    push(section, 'Scanned records', source.scannedRecords);
+    push(section, 'Blank records', source.blankRecords);
+    push(section, 'Unresolvable dates', source.invalidDateRecords);
+    push(section, 'Date range', multiSourceDateLabel(source));
+    source.columns.forEach((column) => {
+      push(section, `Column: ${column.label || column.key}`, column.inferredType || '');
+    });
+  });
+
+  (report.warnings || []).forEach((warning) => {
+    push('Warnings', warning.code, warning.message, warning.section || '');
+  });
+
+  const csv = unparseCsv({ fields: ['Section', 'Item', 'Value', 'Detail'], data: rows });
+  return toCsvBuffer(csv);
 }

@@ -48,10 +48,14 @@ export function createUserController() {
 
     async update(req, res, next) {
       try {
+        // Only editable fields come from the body; the target and the acting
+        // user come from the route and the token and cannot be overridden.
         const user = await updateUser({
+          name: req.body?.name,
+          role: req.body?.role,
+          status: req.body?.status,
           userId: req.params.userId,
           currentUserId: req.user.id,
-          ...req.body,
         });
 
         await createAuditLog({

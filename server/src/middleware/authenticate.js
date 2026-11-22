@@ -13,9 +13,13 @@ export function createAuthenticateMiddleware(authConfig) {
       }
 
       const decoded = verifyJWT(token, authConfig.jwtSecret);
-      const user = await User.findById(decoded.sub).lean();
+      const user = await User.findById(decoded.sub).select('+tokenVersion').lean();
 
       if (!user || user.status !== 'ACTIVE') {
+        return sendErrorResponse(res, createAuthError());
+      }
+
+      if (typeof user.tokenVersion !== 'undefined' && user.tokenVersion !== decoded.tokenVersion) {
         return sendErrorResponse(res, createAuthError());
       }
 
@@ -24,6 +28,7 @@ export function createAuthenticateMiddleware(authConfig) {
         email: user.email,
         role: user.role,
         status: user.status,
+        tokenVersion: user.tokenVersion ?? 0,
       };
 
       return next();

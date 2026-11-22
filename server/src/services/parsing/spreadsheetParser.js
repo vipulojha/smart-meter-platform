@@ -2,6 +2,7 @@ import { promises as fs } from 'fs';
 import path from 'path';
 import Papa from 'papaparse';
 import readExcelFile from 'read-excel-file/node';
+import { assertSafeXlsxArchive } from './xlsxArchiveGuard.js';
 import { buildProfileFromRows } from './parsingUtils.js';
 import { classifySheetStructure } from './sheetStructure.js';
 
@@ -134,6 +135,10 @@ async function readSpreadsheetSources(filePath) {
     return [{ sheetName: 'CSV', rows, rawRows: rows }];
   }
 
+  // Also guards files stored before the upload check existed.
+  await assertSafeXlsxArchive(filePath).catch((error) => {
+    throw createParsingError(error.message);
+  });
   const sheets = await readExcelFile(filePath).catch(() => {
     throw createParsingError('The uploaded XLSX file could not be parsed.');
   });

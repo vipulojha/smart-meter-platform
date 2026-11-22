@@ -1,4 +1,5 @@
 import { OPERATIONAL_THRESHOLDS } from '../../../analytics/domainConstants.js';
+import { TAMPER_COUNTER_FIELDS } from '../../telemetryFields.js';
 
 const SOV_KNOWN_STATUSES = new Set(['SOV Open', 'SOV Close', 'SOV Stuck', 'SOV Not Present']);
 
@@ -117,13 +118,18 @@ export function evaluateMeterFlags(meter, latestDate) {
     );
   }
 
-  if (meter.batteryRemoveTamper > 0) {
+  // Tamper columns are cumulative counters, so a non-zero value reports that
+  // the counter advanced, never a verified tamper event. Every resolved counter
+  // is evaluated, so the exception list agrees with the tamper KPI.
+  for (const counter of TAMPER_COUNTER_FIELDS) {
+    const observed = Number(meter[counter.property]);
+    if (!Number.isFinite(observed) || observed <= 0) continue;
     push(
       METER_FLAG_CODES.TAMPER_INDICATOR,
-      'Battery Tamper Indicator',
-      meter.batteryRemoveTamper,
+      counter.flagLabel,
+      observed,
       null,
-      'battery remove tamper counter is non-zero',
+      `${counter.label.toLowerCase()} counter is non-zero`,
     );
   }
 

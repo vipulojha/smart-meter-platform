@@ -3,8 +3,8 @@ import Badge from '../ui/Badge';
 
 const views = [
   ['preview', 'Overview', 'visibility'],
-  ['schema', 'Schema', 'schema'],
-  ['profile', 'Profile', 'bar_chart'],
+  ['schema', 'Columns', 'view_column'],
+  ['profile', 'Data quality', 'bar_chart'],
   ['dashboard', 'Dashboard', 'dashboard'],
   ['analytics', 'Analytics', 'monitoring'],
   ['reports', 'Reports', 'description'],
@@ -41,7 +41,7 @@ export default function DatasetWorkflow({ uploadId, datasetName, sheetName, shee
           {!isDashboard && (
             <Link
               to={`/analytics/dashboard?dataset=${uploadId}${sheetName ? `&sheet=${encodeURIComponent(sheetName)}` : ''}`}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 font-semibold text-white shadow-xs hover:bg-primary-container transition-colors text-xs"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 font-semibold text-on-primary-container shadow-xs hover:bg-primary-container transition-colors text-xs"
             >
               <span className="material-symbols-outlined text-[16px]" aria-hidden="true">dashboard</span>
               <span>Generate Dashboard</span>

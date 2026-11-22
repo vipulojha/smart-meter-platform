@@ -1,0 +1,4 @@
+PDFKit includes the Adobe Core 14 font metric (AFM) files for Courier,
+Helvetica, Times, Symbol and ZapfDingbats. These files carry their original
+Adobe Systems Incorporated copyright notice and permission statement, which
+are kept unchanged inside app\server\node_modules\pdfkit\js\data\*.afm.

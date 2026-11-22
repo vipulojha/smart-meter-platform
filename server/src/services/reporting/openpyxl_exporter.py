@@ -28,6 +28,28 @@ def safe_text(value):
     return "'" + text if text.lstrip().startswith(("=", "+", "-", "@")) else text
 
 
+# The numeric precision policy is shared with the JavaScript exporter, so a
+# figure reads the same in the charted workbook, the plain workbook and the PDF.
+DEFAULT_NUMBER_POLICY = {
+    "largeValueDecimals": 2,
+    "smallValueDecimals": 6,
+    "scientificBelow": 1e-6,
+}
+NUMBER_POLICY = dict(DEFAULT_NUMBER_POLICY)
+
+
+def number_format(value):
+    """The spreadsheet number format for a value, per the shared policy."""
+    if float(value).is_integer():
+        return '#,##0'
+    magnitude = abs(value)
+    if magnitude < NUMBER_POLICY['scientificBelow']:
+        return '0.000E+00'
+    if magnitude >= 1:
+        return '#,##0.' + ('#' * NUMBER_POLICY['largeValueDecimals'])
+    return '#,##0.' + ('#' * NUMBER_POLICY['smallValueDecimals'])
+
+
 def write_text(ws, row, col, value):
     cell = ws.cell(row, col, safe_text(value))
     cell.data_type = "s"
@@ -37,14 +59,44 @@ def write_text(ws, row, col, value):
 def write_value(ws, row, col, value):
     if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
         cell = ws.cell(row, col, value)
-        magnitude = abs(value)
-        decimals = min(6, max(2, 2 - math.floor(math.log10(magnitude)))) if 0 < magnitude < 0.01 else (0 if value == int(value) else 2)
-        cell.number_format = '#,##0' + ('.' + '0' * decimals if decimals else '')
+        cell.number_format = number_format(value)
         return cell
     return write_text(ws, row, col, value)
 
 
+def build_operational_detail(op):
+    """Fallback metric list, used only when the exporter runs standalone."""
+    thresholds = op.get('thresholds') or {}
+    metrics = [
+        ('Observed Meters', op.get('observedMeters', 0), 'meters', 'Distinct meters that sent at least one telemetry record in the observed period. Not the installed fleet.'),
+        ('Active Reporting Observed Meters', op.get('activeReportingMeters', 0), 'meters', "Observed meters reporting on latest available date (%s)" % op.get('reportingDate', 'N/A')),
+        ('Observed Reporting Rate', "%s%%" % op.get('activeReportingPercentage', 0), '%', 'Share of the observed population reporting on the latest available date'),
+    ]
+    if thresholds.get('LOW_BATTERY_V') is not None:
+        t = thresholds['LOW_BATTERY_V']
+        metrics.append(('Low Battery (< %sV)' % t, op.get('lowBatteryCount', 0), 'meters', 'Latest battery voltage below %s V' % t))
+    if thresholds.get('LOW_ACCOUNT_BALANCE_INR') is not None:
+        t = thresholds['LOW_ACCOUNT_BALANCE_INR']
+        metrics.append(('Low Account Balance (< Rs %s)' % t, op.get('lowBalanceCount', 0), 'meters', 'Latest account balance below Rs %s' % t))
+    if thresholds.get('E_BALANCE_ACTIVE_INR') is not None:
+        t = thresholds['E_BALANCE_ACTIVE_INR']
+        metrics.append(('Active E-Balance (< Rs %s)' % t, op.get('eBalanceCount', 0), 'meters', 'Latest E-Balance below Rs %s' % t))
+    metrics.extend([
+        ('SOV Stuck Meters', op.get('sovStuckCount', 0), 'meters', 'Latest valve status is SOV Stuck'),
+        ('SOV Status Unrecognized', op.get('sovUnknownCount', 0), 'meters', 'Latest SOV status outside the verified set of states'),
+        ('Unmeasured Signal Meters', op.get('unmeasuredSignalCount', 0), 'meters', 'Latest RSSI raw reading is the zero placeholder (no measurement recorded)'),
+        ('Tamper-Affected Meters', op.get('tamperAlertMetersCount', 0), 'meters', 'Distinct meters with a non-zero tamper counter on at least one record in the observed period'),
+        ('Tamper Indicator Rows', op.get('tamperIndicatorRowCount', 0), 'rows', 'Records carrying a non-zero tamper indicator. Counter semantics unresolved; not a verified event count.'),
+    ])
+    return metrics
+
+
 def create_native_workbook(data):
+    global NUMBER_POLICY
+    policy = dict(DEFAULT_NUMBER_POLICY)
+    policy.update(data.get('numberPolicy') or {})
+    NUMBER_POLICY = policy
+
     report = data.get('report') or {}
     presentation = report.get('presentation') or {}
     dataset = report.get('dataset') or {}
@@ -408,28 +460,9 @@ def create_native_workbook(data):
         detail.column_dimensions['C'].width = 18
         detail.column_dimensions['D'].width = 100
         detail.append(['Metric', 'Value', 'Unit', 'Detail'])
-        thresholds = op.get('thresholds') or {}
-        metrics = [
-            ('Observed Meters', op.get('observedMeters', 0), 'meters', 'Distinct meters that sent at least one telemetry record in the observed period. Not the installed fleet.'),
-            ('Active Reporting Observed Meters', op.get('activeReportingMeters', 0), 'meters', f"Observed meters reporting on latest available date ({op.get('reportingDate', 'N/A')})"),
-            ('Observed Reporting Rate', f"{op.get('activeReportingPercentage', 0)}%", '%', 'Share of the observed population reporting on the latest available date'),
-        ]
-        if thresholds.get('LOW_BATTERY_V') is not None:
-            t = thresholds['LOW_BATTERY_V']
-            metrics.append((f'Low Battery (< {t}V)', op.get('lowBatteryCount', 0), 'meters', f'Latest battery voltage below {t} V'))
-        if thresholds.get('LOW_ACCOUNT_BALANCE_INR') is not None:
-            t = thresholds['LOW_ACCOUNT_BALANCE_INR']
-            metrics.append((f'Low Account Balance (< Rs {t})', op.get('lowBalanceCount', 0), 'meters', f'Latest account balance below Rs {t}'))
-        if thresholds.get('E_BALANCE_ACTIVE_INR') is not None:
-            t = thresholds['E_BALANCE_ACTIVE_INR']
-            metrics.append((f'Active E-Balance (< Rs {t})', op.get('eBalanceCount', 0), 'meters', f'Latest E-Balance below Rs {t}'))
-        metrics.extend([
-            ('SOV Stuck Meters', op.get('sovStuckCount', 0), 'meters', 'Latest valve status is SOV Stuck'),
-            ('SOV Status Unrecognized', op.get('sovUnknownCount', 0), 'meters', 'Latest SOV status outside the verified set of states'),
-            ('Unmeasured Signal Meters', op.get('unmeasuredSignalCount', 0), 'meters', 'Latest RSSI raw reading is the zero placeholder (no measurement recorded)'),
-            ('Tamper-Affected Meters', op.get('tamperAlertMetersCount', 0), 'meters', 'Meters with at least one non-zero tamper indicator'),
-            ('Tamper Indicator Rows', op.get('tamperIndicatorRowCount', 0), 'rows', 'Records carrying a non-zero tamper indicator. Counter semantics unresolved; not a verified event count.'),
-        ])
+        # The metric list is supplied by the JavaScript exporter so both
+        # workbooks describe the same figures in the same words.
+        metrics = data.get('operationalDetail') or build_operational_detail(op)
         for title, value, unit, explanation in metrics:
             rr = detail.max_row + 1
             write_text(detail, rr, 1, title)
@@ -461,12 +494,11 @@ def create_native_workbook(data):
             write_text(ws_ex, row_idx, 1, row.get("meterId", "")).border = thin_border
             write_text(ws_ex, row_idx, 2, row.get("latestDateTime", "")).border = thin_border
             write_text(ws_ex, row_idx, 3, row.get("sovStatus", "")).border = thin_border
-            ws_ex.cell(row=row_idx, column=4, value=row.get("batteryVoltage")).border = thin_border
-            ws_ex.cell(row=row_idx, column=5, value=row.get("rssi")).border = thin_border
-            ws_ex.cell(row=row_idx, column=6, value=row.get("temperature")).border = thin_border
-            ws_ex.cell(row=row_idx, column=7, value=row.get("accountBalance")).border = thin_border
-            ws_ex.cell(row=row_idx, column=8, value=row.get("eBalance")).border = thin_border
-            ws_ex.cell(row=row_idx, column=9, value=row.get("gasConsumption")).border = thin_border
+            # Numeric columns go through write_value so they carry the shared
+            # number format and can never hold a bare spreadsheet expression.
+            for col_idx, field in ((4, "batteryVoltage"), (5, "rssi"), (6, "temperature"),
+                                   (7, "accountBalance"), (8, "eBalance"), (9, "gasConsumption")):
+                write_value(ws_ex, row_idx, col_idx, row.get(field)).border = thin_border
             write_text(ws_ex, row_idx, 10, "; ".join(map(str, row.get("flags", [])))).border = thin_border
             
         for col in ws_ex.columns:

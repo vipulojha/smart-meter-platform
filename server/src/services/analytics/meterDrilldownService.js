@@ -4,6 +4,7 @@ import { assertCanAccessDataset } from '../datasets/datasetAccessService.js';
 import { getDomainProfile, resolveDomainContext } from '../domains/domainRegistry.js';
 import { SGM_SOURCE_ROLES } from '../domains/profiles/sgm/sgmDomainProfile.js';
 import { METER_FLAG_CODE_VALUES, evaluateMeterFlags } from '../domains/profiles/sgm/telemetryFlags.js';
+import { TELEMETRY_RESOLVER_MODE, resolveTelemetryFields } from '../domains/telemetryFields.js';
 import { OPERATIONAL_THRESHOLDS } from './domainConstants.js';
 
 const DEFAULT_PAGE_SIZE = 50;
@@ -44,7 +45,11 @@ function normalizeToken(value) {
     .trim();
 }
 
-function resolveKeys(sheet) {
+/**
+ * Legacy resolver, retained as the rollback path for the canonical resolver.
+ * The canonical resolver in `domains/telemetryFields.js` replaces it.
+ */
+function resolveLegacyKeys(sheet) {
   const fields = Array.isArray(sheet?.fields) ? sheet.fields : [];
   const keys = {};
   for (const [logical, patterns] of Object.entries(TELEMETRY_FIELD_SPECS)) {
@@ -56,6 +61,18 @@ function resolveKeys(sheet) {
     keys[logical] = hit?.key || null;
   }
   return keys;
+}
+
+function resolveTelemetryResolution(sheet) {
+  if (TELEMETRY_RESOLVER_MODE === 'legacy') {
+    return {
+      schemaAvailable: Array.isArray(sheet?.fields) && sheet.fields.length > 0,
+      keys: resolveLegacyKeys(sheet),
+      unresolved: [],
+      ambiguous: [],
+    };
+  }
+  return resolveTelemetryFields(sheet);
 }
 
 const indexCache = new Map();
@@ -94,7 +111,8 @@ export function clearMeterDrilldownCache() {
  * number of telemetry rows.
  */
 async function buildMeterIndex(uploadId, sheet) {
-  const keys = resolveKeys(sheet);
+  const resolution = resolveTelemetryResolution(sheet);
+  const keys = resolution.keys;
   if (!keys.meterId) return null;
 
   const latestPerMeter = new Map();
@@ -203,6 +221,11 @@ async function buildMeterIndex(uploadId, sheet) {
     totalRecords,
     tamperIndicatorRows,
     meters,
+    fieldResolution: {
+      schemaAvailable: resolution.schemaAvailable,
+      unresolved: resolution.unresolved,
+      ambiguous: resolution.ambiguous,
+    },
   };
 }
 
@@ -339,6 +362,7 @@ export async function getMeterDrilldown(uploadId, query = {}, access) {
     },
     availableFlags: METER_FLAG_CODE_VALUES,
     thresholds: OPERATIONAL_THRESHOLDS,
+    fieldResolution: index.fieldResolution,
     items,
   };
 }

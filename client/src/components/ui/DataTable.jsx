@@ -29,7 +29,11 @@ export default function DataTable({
     return <EmptyState title="Something went wrong" description={error} />;
   }
 
-  if (!rows.length) {
+  // A successful response can still carry a null body; treat it as an empty
+  // table instead of crashing on `rows.length`.
+  const safeRows = Array.isArray(rows) ? rows : [];
+
+  if (!safeRows.length) {
     return <EmptyState title={emptyTitle} description={emptyDescription} />;
   }
 
@@ -52,7 +56,7 @@ export default function DataTable({
           </tr>
         </thead>
         <tbody className="divide-y divide-outline-variant/20 text-on-surface">
-          {rows.map((row, rowIndex) => (
+          {safeRows.map((row, rowIndex) => (
             <tr
               key={row.id ?? rowIndex}
               className="transition-colors hover:bg-surface-container-low/50"

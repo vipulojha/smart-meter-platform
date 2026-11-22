@@ -56,7 +56,7 @@ export default function Select({
         </span>
       </div>
       {error ? (
-        <div id={errorId} className="px-0 pt-0.5">
+        <div id={errorId} className="px-0 pt-0.5" aria-live="polite">
           <span className="text-xs text-error font-medium">{error}</span>
         </div>
       ) : null}

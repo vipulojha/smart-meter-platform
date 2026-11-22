@@ -22,6 +22,11 @@ function formatBytes(bytes) {
   return `${bytes} B`;
 }
 
+function displayValueType(type) {
+  const labels = { string: 'Text', text: 'Text', number: 'Number', numeric: 'Number', boolean: 'Yes / no', date: 'Date / time', datetime: 'Date / time', categorical: 'Category', identifier: 'ID' };
+  return labels[String(type || '').toLowerCase()] || 'Other';
+}
+
 export default function DatasetProfilePage() {
   const { uploadId } = useParams();
   const navigate = useNavigate();
@@ -46,7 +51,7 @@ export default function DatasetProfilePage() {
             navigate('/unauthorized', { replace: true });
             return;
           }
-          setErrorMessage(getApiErrorMessage(error, 'Unable to load dataset profile.'));
+          setErrorMessage(getApiErrorMessage(error, 'We couldn’t load the dataset summary. Try again.'));
         }
       } finally {
         if (active) {
@@ -69,8 +74,8 @@ export default function DatasetProfilePage() {
   return (
     <Section className="space-y-6">
       <PageHeader
-        title="Data profile"
-        subtitle={`Automated structure and quality summary for ${profile?.originalName || 'the selected dataset'}.`}
+        title="Dataset summary"
+        subtitle={`A summary of the columns and data quality in ${profile?.originalName || 'the selected dataset'}.`}
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <Button as={Link} to={`/analytics/dashboard?dataset=${uploadId}`} variant="primary" size="sm" className="flex items-center gap-1.5 font-semibold shadow-xs">
@@ -80,8 +85,8 @@ export default function DatasetProfilePage() {
             <Button as={Link} to={`/upload/${uploadId}/preview`} variant="outline" size="sm">
               Open Preview
             </Button>
-            <Button as={Link} to={`/upload/${uploadId}/schema`} variant="outline" size="sm">
-              View Schema
+          <Button as={Link} to={`/upload/${uploadId}/schema`} variant="outline" size="sm">
+            View columns
             </Button>
             <Button as={Link} to="/upload" variant="ghost" size="sm">
               Back to Datasets
@@ -94,14 +99,14 @@ export default function DatasetProfilePage() {
         <DataTable loading />
       ) : errorMessage ? (
         <EmptyState
-          title="Profile unavailable"
+          title="Dataset summary unavailable"
           description={errorMessage}
           actionLabel="Return to Upload"
           onAction={() => navigate('/upload')}
         />
       ) : (
         <>
-          <DatasetWorkflow uploadId={uploadId} datasetName={profile.originalName} sheetName={profile.sheetName} sheetCount={profile.sheetNames?.length || 1} currentStep="profile" />
+          <DatasetWorkflow uploadId={uploadId} datasetName={profile?.originalName || 'the selected dataset'} sheetName={profile?.sheetName} sheetCount={profile?.sheetNames?.length || 1} currentStep="profile" />
           
           {/* Quality Hero Banner */}
           <div className="rounded-lg border border-outline-variant/30 bg-surface-container-lowest p-6 shadow-xs">
@@ -116,11 +121,11 @@ export default function DatasetProfilePage() {
                     {show(profile?.profile?.dataset?.overallQualityScore, '%')}
                   </p>
                   <Badge variant={profile?.validation?.isValid ? 'success' : 'warning'}>
-                    {profile?.validation?.isValid ? 'Valid' : 'Needs attention'}
+                    {profile?.validation?.isValid ? 'No issues found' : 'Needs attention'}
                   </Badge>
                 </div>
                 <p className="text-xs text-on-surface-variant">
-                  Based on schema validation, missingness, duplicate checks, and outlier thresholds.
+              Based on checks for missing values, duplicates, and unusually distant values.
                 </p>
               </div>
 
@@ -134,7 +139,7 @@ export default function DatasetProfilePage() {
                     className="h-full rounded-full bg-primary transition-all duration-500"
                     style={{ width: `${Math.min(100, Math.max(0, profile?.profile?.dataset?.overallQualityScore ?? 0))}%` }}
                     role="progressbar"
-                    aria-valuenow={profile?.profile?.dataset?.overallQualityScore ?? 0}
+                    aria-valuenow={Math.min(100, Math.max(0, profile?.profile?.dataset?.overallQualityScore ?? 0))}
                     aria-valuemin="0"
                     aria-valuemax="100"
                     aria-label="Overall quality score"
@@ -193,7 +198,7 @@ export default function DatasetProfilePage() {
               </CardHeader>
               <CardBody className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                 <div className="rounded-md bg-surface-container-low p-3 border border-outline-variant/30">
-                  <p className="text-on-surface font-medium">Dataset ID: {profile?.uploadId}</p>
+                  <p className="text-on-surface font-medium">Dataset: {profile?.originalName}</p>
                 </div>
                 <div className="rounded-md bg-surface-container-low p-3 border border-outline-variant/30">
                   <p className="text-on-surface font-medium">Uploaded at: {profile?.uploadedAt ? new Date(profile.uploadedAt).toLocaleString() : '—'}</p>
@@ -202,7 +207,7 @@ export default function DatasetProfilePage() {
                   <p className="text-on-surface font-medium">File size: {formatBytes(profile?.profile?.dataset?.fileSize)}</p>
                 </div>
                 <div className="rounded-md bg-surface-container-low p-3 border border-outline-variant/30">
-                  <p className="text-on-surface font-medium">Parse duration: {show(profile?.profile?.dataset?.parsingDurationMs, ' ms')}</p>
+                  <p className="text-on-surface font-medium">Rows with different kinds of values: {show(profile?.profile?.dataset?.inconsistentTypes)}</p>
                 </div>
                 <div className="rounded-md bg-surface-container-low p-3 border border-outline-variant/30">
                   <p className="text-on-surface font-medium">Duplicate rows: {show(profile?.profile?.dataset?.duplicateRows)}</p>
@@ -214,7 +219,6 @@ export default function DatasetProfilePage() {
                   <p className="text-on-surface font-medium">Missing values: {show(profile?.profile?.dataset?.missingValues)}</p>
                 </div>
                 <div className="rounded-md bg-surface-container-low p-3 border border-outline-variant/30">
-                  <p className="text-on-surface font-medium">Inconsistent types: {show(profile?.profile?.dataset?.inconsistentTypes)}</p>
                 </div>
               </CardBody>
             </Card>
@@ -228,22 +232,19 @@ export default function DatasetProfilePage() {
               </CardHeader>
               <CardBody className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                 <div className="rounded-md bg-surface-container-low p-3 border border-outline-variant/30">
-                  <p className="text-on-surface font-medium">Validity percentage: {show(profile?.profile?.dataset?.validityPercentage, '%')}</p>
+                  <p className="text-on-surface font-medium">Values that passed data checks: {show(profile?.profile?.dataset?.validityPercentage, '%')}</p>
                 </div>
                 <div className="rounded-md bg-surface-container-low p-3 border border-outline-variant/30">
                   <p className="text-on-surface font-medium">Overall quality score: {show(profile?.profile?.dataset?.overallQualityScore, '%')}</p>
                 </div>
                 <div className="rounded-md bg-surface-container-low p-3 border border-outline-variant/30">
-                  <p className="text-on-surface font-medium">Validation state: {profile?.validation?.isValid ? 'Valid' : 'Needs attention'}</p>
+                  <p className="text-on-surface font-medium">Data checks: {profile?.validation?.isValid ? 'No issues found' : 'Needs attention'}</p>
                 </div>
                 <div className="rounded-md bg-surface-container-low p-3 border border-outline-variant/30">
                   <p className="text-on-surface font-medium">Detected issues: {show(profile?.validation?.issues?.length)}</p>
                 </div>
                 <div className="rounded-md bg-surface-container-low p-3 border border-outline-variant/30">
-                  <p className="text-on-surface font-medium">Sheet name: {profile?.sheetName || '—'}</p>
-                </div>
-                <div className="rounded-md bg-surface-container-low p-3 border border-outline-variant/30">
-                  <p className="text-on-surface font-medium">Parser: {profile?.parserType || '—'}</p>
+                  <p className="text-on-surface font-medium">Sheet: {profile?.sheetName || '—'}</p>
                 </div>
               </CardBody>
             </Card>
@@ -262,7 +263,7 @@ export default function DatasetProfilePage() {
                   <>
                     {freshnessFields.length > 1 && (
                       <label className="block space-y-1">
-                        <span className="text-xs font-medium text-on-surface">Detected date/time field</span>
+                        <span className="text-xs font-medium text-on-surface">Date or time column</span>
                         <select
                           className="w-full rounded-md border border-outline-variant/40 bg-surface-container-lowest px-3 py-2 text-xs text-on-surface focus:border-primary focus:outline-none"
                           value={freshness.fieldKey}
@@ -284,7 +285,7 @@ export default function DatasetProfilePage() {
                     </div>
                   </>
                 ) : (
-                  <p className="text-outline">Unavailable — no date/time field was detected.</p>
+                  <p className="text-outline">No date or time column was found.</p>
                 )}
               </CardBody>
             </Card>
@@ -309,7 +310,7 @@ export default function DatasetProfilePage() {
                     ))}
                   </div>
                 ) : (
-                  <p className="text-outline">Unavailable — no unambiguous earlier version of this filename exists for its owner.</p>
+                  <p className="text-outline">No earlier upload with this file name is available to compare.</p>
                 )}
               </CardBody>
             </Card>
@@ -320,10 +321,10 @@ export default function DatasetProfilePage() {
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
                   <span className="material-symbols-outlined text-primary text-lg" aria-hidden="true">insights</span>
-                  <h3 className="text-xs font-bold uppercase tracking-wider text-on-surface">Column profiles</h3>
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-on-surface">Column details</h3>
                 </div>
                 <Badge variant="info">
-                  Bounded values
+                  Sample values
                 </Badge>
               </div>
             </CardHeader>
@@ -331,22 +332,22 @@ export default function DatasetProfilePage() {
               <DataTable
                 columns={[
                   { key: 'column', header: 'Column', accessor: 'label' },
-                  { key: 'type', header: 'Type / confidence', accessor: (row) => `${row.inferredType}${row.typeConfidence == null ? '' : ` — ${row.typeConfidence}%`}` },
-                  { key: 'nullable', header: 'Nullable', accessor: (row) => (row.nullable ? 'Yes' : 'No') },
-                  { key: 'nulls', header: 'Null %', accessor: (row) => show(row.profile?.nullPercentage, '%'), align: 'right' },
-                  { key: 'unique', header: 'Unique', accessor: (row) => show(row.profile?.uniqueCount), align: 'right' },
+                  { key: 'type', header: 'Value type', accessor: (row) => displayValueType(row.inferredType) },
+                  { key: 'nullable', header: 'May be missing', accessor: (row) => (row.nullable ? 'Yes' : 'No') },
+                  { key: 'nulls', header: '% missing', accessor: (row) => show(row.profile?.nullPercentage, '%'), align: 'right' },
+                  { key: 'unique', header: 'Unique values', accessor: (row) => show(row.profile?.uniqueCount), align: 'right' },
                   { key: 'duplicates', header: 'Duplicates', accessor: (row) => show(row.profile?.duplicateCount), align: 'right' },
-                  { key: 'min', header: 'Min', accessor: (row) => show(row.profile?.minValue), align: 'right' },
-                  { key: 'max', header: 'Max', accessor: (row) => show(row.profile?.maxValue), align: 'right' },
-                  { key: 'mean', header: 'Mean', accessor: (row) => (row.profile?.mean != null ? row.profile.mean.toFixed(2) : '—'), align: 'right' },
+                  { key: 'min', header: 'Minimum', accessor: (row) => show(row.profile?.minValue), align: 'right' },
+                  { key: 'max', header: 'Maximum', accessor: (row) => show(row.profile?.maxValue), align: 'right' },
+                  { key: 'mean', header: 'Average', accessor: (row) => (row.profile?.mean != null ? row.profile.mean.toFixed(2) : '—'), align: 'right' },
                   { key: 'median', header: 'Median', accessor: (row) => (row.profile?.median != null ? row.profile.median.toFixed(2) : '—'), align: 'right' },
-                  ...['p10', 'p25', 'p50', 'p75', 'p90'].map((key) => ({ key, header: key.toUpperCase(), accessor: (row) => row.profile?.percentiles?.[key] == null ? '—' : Number(row.profile.percentiles[key]).toFixed(2), align: 'right' })),
-                  { key: 'stddev', header: 'Std dev', accessor: (row) => (row.profile?.stddev != null ? row.profile.stddev.toFixed(2) : '—'), align: 'right' },
-                  { key: 'outliers', header: 'Outlier count', accessor: (row) => show(row.profile?.outlierCount), align: 'right' },
+                  ...['p10', 'p25', 'p50', 'p75', 'p90'].map((key) => ({ key, header: `${key.slice(1)}th percentile`, accessor: (row) => row.profile?.percentiles?.[key] == null ? '—' : Number(row.profile.percentiles[key]).toFixed(2), align: 'right' })),
+                  { key: 'stddev', header: 'Typical distance from average', accessor: (row) => (row.profile?.stddev != null ? row.profile.stddev.toFixed(2) : '—'), align: 'right' },
+                  { key: 'outliers', header: 'Unusually distant values', accessor: (row) => show(row.profile?.outlierCount), align: 'right' },
                 ]}
                 rows={profile?.profile?.columns || []}
-                emptyTitle="No column profiles available"
-                emptyDescription="The parser did not produce column quality metadata."
+                emptyTitle="No column summaries available"
+                emptyDescription="Column details are not available for this dataset."
               />
             </CardBody>
           </Card>

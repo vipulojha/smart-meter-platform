@@ -10,7 +10,7 @@ export default defineConfig({
     globals: true,
     environment: 'node',
     setupFiles: ['./client/src/test/setup.js'],
-    include: ['server/src/**/*.test.js', 'client/src/**/*.test.{js,jsx}'],
+    include: ['server/src/**/*.test.js', 'client/src/**/*.test.{js,jsx}', 'scripts/**/*.test.js', 'portable/**/*.test.mjs'],
     coverage: {
       provider: 'v8',
       reporter: ['text', 'html'],

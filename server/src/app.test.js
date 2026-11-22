@@ -113,7 +113,7 @@ describe('authentication and authorization', () => {
       role: 'admin', status: 'DISABLED', isAdmin: true, passwordHash: 'injected', resetPasswordToken: 'injected',
     });
     expect(response.status).toBe(201);
-    expect(response.body.user).toMatchObject({ name: 'New User', email: 'new@example.test', role: 'VIEWER', status: 'ACTIVE' });
+    expect(response.body.user).toMatchObject({ name: 'New User', email: 'new@example.test', role: 'ANALYST', status: 'ACTIVE' });
     expect(Object.keys(response.body.user).sort()).toEqual(['createdAt', 'email', 'id', 'name', 'role', 'status', 'updatedAt']);
     expect(response.body).not.toHaveProperty('token');
     const saved = await User.findById(response.body.user.id).select('+passwordHash +resetPasswordToken');
@@ -126,7 +126,7 @@ describe('authentication and authorization', () => {
     expect(upload.status).toBe(201);
     const dataset = await Dataset.findById(upload.body.data.id);
     expect(dataset.uploadedBy.toString()).toBe(saved.id);
-    expect((await request(app).get(`/api/upload/${dataset.id}`).set('Authorization', `Bearer ${otherToken}`)).status).toBe(403);
+    expect((await request(app).get(`/api/upload/${dataset.id}`).set('Authorization', `Bearer ${otherToken}`)).status).toBe(404);
     for (const method of ['get', 'post']) {
       expect((await request(app)[method]('/api/users').set('Authorization', `Bearer ${token}`).send({ role: 'ADMIN' })).status).toBe(403);
     }
@@ -190,6 +190,34 @@ describe('authentication and authorization', () => {
     expect(sanitized.authorization).toBe('[REDACTED]');
     expect(sanitized.storagePath).toBe('[REDACTED]');
     expect(sanitized.error.message).not.toContain('C:\\private');
+  });
+
+  test('does not send Strict-Transport-Security in non-production environments', async () => {
+    // Regression: HSTS must never be set on plain HTTP (e.g. localhost dev).
+    // Helmet 8.x sets the header unconditionally when enabled, so the
+    // production gate in createSecurityHeadersMiddleware is the only guard.
+    const response = await request(app).get('/health');
+    expect(response.headers['strict-transport-security']).toBeUndefined();
+  });
+
+  test('sends Strict-Transport-Security only when isProduction is true', async () => {
+    // The middleware gates on env.isProduction (produced by validateEnv()),
+    // not on env.nodeEnv. Manually-constructed test envs must set both.
+    const productionApp = createApp({ ...env, nodeEnv: 'production', isProduction: true });
+    const response = await request(productionApp).get('/health');
+    const header = response.headers['strict-transport-security'];
+    expect(header).toBeTruthy();
+    expect(header).toMatch(/max-age=15552000/);
+    expect(header).toMatch(/includeSubDomains/);
+  });
+
+  test('does not send HSTS on plain HTTP when isProduction is false', async () => {
+    // Regression: HSTS must never leak into development/local HTTP traffic.
+    // Helmet 8.x sets the header unconditionally when enabled; the
+    // isProduction gate in securityHeaders.js is the sole safeguard.
+    const devApp = createApp(env); // nodeEnv='test', isProduction not set
+    const response = await request(devApp).get('/health');
+    expect(response.headers['strict-transport-security']).toBeUndefined();
   });
 
   test('logs in with valid credentials and rejects invalid credentials', async () => {
@@ -334,7 +362,7 @@ describe('uploads, parsing, ownership, schema, and profiling', () => {
   test('does not fabricate freshness from hyphenated identifiers', () => {
     const parsed = buildProfileFromRows({
       headerRow: ['meter_id'],
-      dataRows: [['M-001'], ['M-002']],
+      dataRows: [['SYN-001'], ['SYN-002']],
       previewLimit: 25,
     });
     expect(parsed.profile.columns[0].inferredType).toBe('string');
@@ -349,7 +377,7 @@ describe('uploads, parsing, ownership, schema, and profiling', () => {
     expect(preview.status).toBe(200);
     expect(preview.body.data).toMatchObject({ parserType: 'CSV', rowCount: 3, columnCount: 3 });
     expect(preview.body.data.sampling).toEqual({ sampled: false, sampleSize: 3, totalRows: 3, strategy: 'first_rows' });
-    expect(preview.body.data.previewRows[0]).toMatchObject({ meter_id: 'M-001', reading: '12.5' });
+    expect(preview.body.data.previewRows[0]).toMatchObject({ meter_id: 'SYN-001', reading: '12.5' });
 
     const profile = await request(app)
       .get(`/api/datasets/${upload.body.data.id}/profile`)
@@ -396,6 +424,54 @@ describe('uploads, parsing, ownership, schema, and profiling', () => {
     });
     expect(visuals.length).toBeGreaterThanOrEqual(5);
     expect(visuals.every((visual) => typeof visual.description === 'string' && visual.description.length > 20)).toBe(true);
+  });
+
+  test('recommends a date trend without using the same numeric field as its category', () => {
+    const visuals = buildRecommendations({
+      sheetName: 'Readings',
+      fields: [
+        { key: 'date', label: 'Date', classification: 'datetime', cardinality: 4 },
+        { key: 'consumption', label: 'Consumption', classification: 'numeric', cardinality: 3 },
+      ],
+    });
+
+    expect(visuals).toContainEqual(expect.objectContaining({
+      type: 'line',
+      xField: 'date',
+      yField: 'consumption',
+      title: 'Consumption over time',
+    }));
+    expect(visuals.filter((visual) => visual.xField && visual.yField).every((visual) => visual.xField !== visual.yField)).toBe(true);
+    expect(visuals.some((visual) => /consumption by consumption/i.test(visual.title))).toBe(false);
+  });
+
+  test('does not force charts for ordinal-only numeric fields or assign generic units', () => {
+    const visuals = buildRecommendations({
+      sheetName: 'Yearly records',
+      fields: [
+        { key: 'year', label: 'Year', classification: 'numeric', cardinality: 4 },
+        { key: 'record_id', label: 'Record ID', classification: 'numeric', cardinality: 4 },
+      ],
+    });
+
+    expect(visuals.some((visual) => visual.type === 'line' || visual.type === 'column' || visual.type === 'histogram')).toBe(false);
+    expect(visuals.every((visual) => !visual.unit)).toBe(true);
+  });
+
+  test('uses distinct category and measure fields for a generic breakdown without business assumptions', () => {
+    const visuals = buildRecommendations({
+      sheetName: 'Customers',
+      fields: [
+        { key: 'region', label: 'Region', classification: 'categorical', cardinality: 4 },
+        { key: 'sales', label: 'Sales', classification: 'numeric', cardinality: 20 },
+      ],
+    });
+    const categoryCharts = visuals.filter((visual) => ['bar', 'column'].includes(visual.type));
+
+    expect(categoryCharts.some((visual) => visual.xField === 'region' && visual.yField === 'sales')).toBe(true);
+    expect(categoryCharts.every((visual) => visual.xField !== visual.yField)).toBe(true);
+    expect(new Set(categoryCharts.map((visual) => `${visual.xField}|${visual.yField}|${visual.aggregation}`)).size).toBe(categoryCharts.length);
+    expect(visuals.some((visual) => /revenue|currency|\$|\bUSD\b/i.test(visual.title))).toBe(false);
   });
 
   test('persists bounded analytical profile context and compares an owner-scoped prior version', async () => {
@@ -541,12 +617,12 @@ describe('uploads, parsing, ownership, schema, and profiling', () => {
     expect(invalidType.status).toBe(400);
   });
 
-  test('allows owner and administrator but denies another user', async () => {
+  test('allows only the owner; another user and an administrator both get 404', async () => {
     const upload = await uploadCsv(ownerToken);
     const url = `/api/datasets/${upload.body.data.id}/schema`;
     expect((await request(app).get(url).set('Authorization', `Bearer ${ownerToken}`)).status).toBe(200);
-    expect((await request(app).get(url).set('Authorization', `Bearer ${otherToken}`)).status).toBe(403);
-    expect((await request(app).get(url).set('Authorization', `Bearer ${adminToken}`)).status).toBe(200);
+    expect((await request(app).get(url).set('Authorization', `Bearer ${otherToken}`)).status).toBe(404);
+    expect((await request(app).get(url).set('Authorization', `Bearer ${adminToken}`)).status).toBe(404);
   });
 
   test('retrieves and compares inferred schemas', async () => {
@@ -569,6 +645,41 @@ describe('uploads, parsing, ownership, schema, and profiling', () => {
 });
 
 describe('generic analytics engine', () => {
+  test('publishes verified telemetry field units without assigning units to generic fields', async () => {
+    const telemetryCsv = Buffer.from(
+      'Meter ID,Date Rx,Gas Consumption (m3),Battery Voltage (V),NB-IoT RSSI,Meter Internal Temperature (°C),Total Consumption\nM1,2026-07-01,1.2,3.8,88,24,120\nM2,2026-07-02,1.4,3.7,91,25,121\n',
+    );
+    const telemetryUpload = await request(app)
+      .post('/api/upload')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .attach('file', telemetryCsv, { filename: 'telemetry-units.csv', contentType: 'text/csv' });
+    expect(telemetryUpload.status).toBe(201);
+    uploadedFiles.add((await Dataset.findById(telemetryUpload.body.data.id).lean()).storagePath);
+
+    const telemetryMetadata = await request(app)
+      .get(`/api/analytics/${telemetryUpload.body.data.id}/metadata`)
+      .set('Authorization', `Bearer ${ownerToken}`);
+    const telemetryFields = telemetryMetadata.body.data.sheets[0].fields;
+    expect(telemetryFields.find((field) => field.key === 'gas_consumption_m3')).toMatchObject({ displayLabel: 'Gas Consumption', unit: 'm³' });
+    expect(telemetryFields.find((field) => field.key === 'battery_voltage_v')).toMatchObject({ displayLabel: 'Battery Voltage', unit: 'V' });
+    expect(telemetryFields.find((field) => field.key === 'nb_iot_rssi')).toMatchObject({ displayLabel: 'NB-IoT RSSI (raw)' });
+    expect(telemetryFields.find((field) => field.key === 'total_consumption')).toMatchObject({ displayLabel: 'Total Consumption (raw)' });
+    expect(telemetryFields.find((field) => /temperature/i.test(field.label))).toMatchObject({ unit: '°C' });
+
+    const genericUpload = await request(app)
+      .post('/api/upload')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .attach('file', Buffer.from('Date,Consumption,Amount\n2026-07-01,12,50\n2026-07-02,14,55\n'), {
+        filename: 'generic-measures.csv', contentType: 'text/csv',
+      });
+    expect(genericUpload.status).toBe(201);
+    uploadedFiles.add((await Dataset.findById(genericUpload.body.data.id).lean()).storagePath);
+    const genericMetadata = await request(app)
+      .get(`/api/analytics/${genericUpload.body.data.id}/metadata`)
+      .set('Authorization', `Bearer ${ownerToken}`);
+    expect(genericMetadata.body.data.sheets[0].fields.every((field) => !field.unit && !field.displayLabel)).toBe(true);
+  });
+
   test('discovers sheets, recommends visuals, aggregates data, and persists definitions', async () => {
     const xlsx = await createMultiSheetAnalyticsBuffer();
     const upload = await request(app)
@@ -584,7 +695,7 @@ describe('generic analytics engine', () => {
     const base = `/api/analytics/${upload.body.data.id}`;
 
     expect((await request(app).get(`${base}/metadata`)).status).toBe(401);
-    expect((await request(app).get(`${base}/metadata`).set('Authorization', `Bearer ${otherToken}`)).status).toBe(403);
+    expect((await request(app).get(`${base}/metadata`).set('Authorization', `Bearer ${otherToken}`)).status).toBe(404);
 
     const metadata = await request(app).get(`${base}/metadata`).set('Authorization', `Bearer ${ownerToken}`);
     expect(metadata.status).toBe(200);
@@ -602,7 +713,7 @@ describe('generic analytics engine', () => {
       .set('Authorization', `Bearer ${ownerToken}`);
     expect(emptyWorkspace.status).toBe(200);
     expect(emptyWorkspace.body.data).toMatchObject({ sheetName: 'Energy', visuals: [], saved: true });
-    expect((await request(app).get(`${base}/workspace`).query({ sheet: 'Energy' }).set('Authorization', `Bearer ${otherToken}`)).status).toBe(403);
+    expect((await request(app).get(`${base}/workspace`).query({ sheet: 'Energy' }).set('Authorization', `Bearer ${otherToken}`)).status).toBe(404);
 
     await request(app).get(`${base}/workspace`).query({ sheet: 'Assets' }).set('Authorization', `Bearer ${ownerToken}`);
     const preferred = await request(app).get(`${base}/workspace`).set('Authorization', `Bearer ${ownerToken}`);
@@ -758,7 +869,7 @@ describe('reporting and rate limiting', () => {
     const upload = await uploadCsv(ownerToken);
     const base = `/api/reports/${upload.body.data.id}/profile`;
     expect((await request(app).get(base)).status).toBe(401);
-    expect((await request(app).get(base).set('Authorization', `Bearer ${otherToken}`)).status).toBe(403);
+    expect((await request(app).get(base).set('Authorization', `Bearer ${otherToken}`)).status).toBe(404);
 
     const report = await request(app).get(base).set('Authorization', `Bearer ${ownerToken}`);
     expect(report.body.data.report.columns[0].inferredType).toBeTruthy();

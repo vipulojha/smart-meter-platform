@@ -2,7 +2,10 @@ import { assertCanAccessDataset } from '../services/datasets/datasetAccessServic
 import { getDatasetPreview } from '../services/datasets/datasetPreviewService.js';
 import { getDatasetSchema } from '../services/datasets/datasetSchemaService.js';
 import { getDatasetProfile, getColumnProfiles } from '../services/datasets/datasetProfileService.js';
+import { getDatasetLineage } from '../services/datasets/datasetLineageService.js';
 import { compareDatasetSchemas } from '../services/datasets/datasetComparisonService.js';
+import { createDatasetGrant, listDatasetGrants, revokeDatasetGrant } from '../services/datasets/datasetGrantService.js';
+import { buildAuditContext } from '../services/audit/auditLogService.js';
 import { sendErrorResponse } from '../middleware/errorHandler.js';
 
 export function createDatasetController() {
@@ -99,8 +102,26 @@ export function createDatasetController() {
       }
     },
 
-    async details(req, res, next) {
+    async lineage(req, res, next) {
       try {
+        if (!requireUser(req, res)) return undefined;
+
+        const { uploadId } = req.params;
+        const lineage = await getDatasetLineage(uploadId, getAccess(req));
+
+        return res.status(200).json({
+          data: { lineage },
+        });
+      } catch (error) {
+        if (error.statusCode) {
+          return sendErrorResponse(res, error);
+        }
+
+        return next(error);
+      }
+    },
+
+    async details(req, res, next) {      try {
         if (!requireUser(req, res)) return undefined;
 
         const { uploadId } = req.params;
@@ -116,6 +137,7 @@ export function createDatasetController() {
             mimeType: upload.mimeType,
             version: upload.version,
             uploadedBy: upload.uploadedBy.toString(),
+            access: upload.uploadedBy.toString() === req.user.id ? 'owner' : 'shared',
           },
         });
       } catch (error) {
@@ -142,6 +164,52 @@ export function createDatasetController() {
           return sendErrorResponse(res, error);
         }
 
+        return next(error);
+      }
+    },
+    async listGrants(req, res, next) {
+      try {
+        if (!requireUser(req, res)) return undefined;
+        const grants = await listDatasetGrants(req.params.uploadId, getAccess(req));
+        return res.status(200).json({ data: grants });
+      } catch (error) {
+        if (error.statusCode) {
+          return sendErrorResponse(res, error);
+        }
+        return next(error);
+      }
+    },
+    async createGrant(req, res, next) {
+      try {
+        if (!requireUser(req, res)) return undefined;
+        const grant = await createDatasetGrant(
+          req.params.uploadId,
+          getAccess(req),
+          { recipientEmail: req.body?.recipientEmail, expiresAt: req.body?.expiresAt },
+          { actorEmail: req.user.email, ...buildAuditContext(req) },
+        );
+        return res.status(201).json({ data: grant });
+      } catch (error) {
+        if (error.statusCode) {
+          return sendErrorResponse(res, error);
+        }
+        return next(error);
+      }
+    },
+    async revokeGrant(req, res, next) {
+      try {
+        if (!requireUser(req, res)) return undefined;
+        const result = await revokeDatasetGrant(
+          req.params.uploadId,
+          req.params.grantId,
+          getAccess(req),
+          { actorEmail: req.user.email, ...buildAuditContext(req) },
+        );
+        return res.status(200).json({ data: result });
+      } catch (error) {
+        if (error.statusCode) {
+          return sendErrorResponse(res, error);
+        }
         return next(error);
       }
     },

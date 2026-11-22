@@ -3,6 +3,19 @@ import { buildAuditContext, createAuditLog } from '../services/audit/auditLogSer
 import { createReportCsv, createReportXlsx, createSummaryCsv, getExportFilename } from '../services/reporting/reportExportService.js';
 import { generateReport } from '../services/reporting/reportGenerationService.js';
 import { createReportPdf, getPdfFilename } from '../services/reporting/reportPdfService.js';
+import { validateMeterReconciliation } from '../services/reporting/meterReconciliationValidationService.js';
+import { generateMultiSourceReport } from '../services/reporting/multiSourceReportService.js';
+import {
+  generateReconciliationReport,
+  toReconciliationJsonResponse,
+} from '../services/reporting/reconciliationReportGenerationService.js';
+import {
+  buildDownloadFilename,
+  getGeneratedReportForUser,
+  listGeneratedReports,
+  loadGeneratedReportArtifact,
+  persistGeneratedReport,
+} from '../services/reporting/generatedReportHistoryService.js';
 import { logger } from '../utils/logger.js';
 import { sendErrorResponse } from '../middleware/errorHandler.js';
 
@@ -88,6 +101,142 @@ export function createReportController() {
           return sendErrorResponse(res, error);
         }
 
+        return next(error);
+      }
+    },
+
+    async validateReconciliation(req, res, next) {
+      try {
+        if (!req.user) {
+          return sendErrorResponse(res, createControllerError(401, 'Unauthorized.'));
+        }
+
+        const result = await validateMeterReconciliation({
+          body: req.body,
+          userId: req.user.id,
+          role: req.user.role,
+        });
+
+        return res.status(200).json({ data: result });
+      } catch (error) {
+        if (error.statusCode) {
+          return sendErrorResponse(res, error);
+        }
+
+        return next(error);
+      }
+    },
+
+    async generateMultiSourceReport(req, res, next) {
+      try {
+        if (!req.user) {
+          return sendErrorResponse(res, createControllerError(401, 'Unauthorized.'));
+        }
+
+        const reportData = await generateMultiSourceReport({
+          body: req.body,
+          userId: req.user.id,
+          role: req.user.role,
+        });
+
+        await createAuditLog({
+          actorId: req.user.id,
+          actorEmail: req.user.email,
+          action: 'REPORT_GENERATED',
+          entityType: 'REPORT',
+          entityId: 'multi-source',
+          status: 'SUCCESS',
+          metadata: {
+            reportType: 'multi-source',
+            title: reportData.report.title,
+            sections: reportData.report.selectedSections,
+            status: reportData.report.status,
+          },
+          ...buildAuditContext(req),
+        });
+
+        return res.status(200).json({ data: reportData });
+      } catch (error) {
+        const handled = sendMultiSourceError(res, error);
+        if (handled) return handled;
+        return next(error);
+      }
+    },
+
+    async exportMultiSourcePdf(req, res, next) {
+      try {
+        if (!req.user) {
+          return sendErrorResponse(res, createControllerError(401, 'Unauthorized.'));
+        }
+
+        const reportData = await generateMultiSourceReport({
+          body: req.body,
+          userId: req.user.id,
+          role: req.user.role,
+        });
+
+        const pdfBuffer = await createReportPdf(reportData);
+        await persistGeneratedReport({ userId: req.user.id, reportData, format: 'pdf', buffer: pdfBuffer });
+        const filename = getPdfFilename(reportData);
+
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+        return res.end(pdfBuffer);
+      } catch (error) {
+        const handled = sendMultiSourceError(res, error);
+        if (handled) return handled;
+        return next(error);
+      }
+    },
+
+    async exportMultiSourceCsv(req, res, next) {
+      try {
+        if (!req.user) {
+          return sendErrorResponse(res, createControllerError(401, 'Unauthorized.'));
+        }
+
+        const reportData = await generateMultiSourceReport({
+          body: req.body,
+          userId: req.user.id,
+          role: req.user.role,
+        });
+
+        const csvBuffer = createReportCsv(reportData);
+        await persistGeneratedReport({ userId: req.user.id, reportData, format: 'csv', buffer: csvBuffer });
+        const filename = getExportFilename(reportData, 'csv');
+
+        res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+        res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+        return res.end(csvBuffer);
+      } catch (error) {
+        const handled = sendMultiSourceError(res, error);
+        if (handled) return handled;
+        return next(error);
+      }
+    },
+
+    async exportMultiSourceXlsx(req, res, next) {
+      try {
+        if (!req.user) {
+          return sendErrorResponse(res, createControllerError(401, 'Unauthorized.'));
+        }
+
+        const reportData = await generateMultiSourceReport({
+          body: req.body,
+          userId: req.user.id,
+          role: req.user.role,
+        });
+
+        const xlsxBuffer = await createReportXlsx(reportData);
+        await persistGeneratedReport({ userId: req.user.id, reportData, format: 'xlsx', buffer: xlsxBuffer });
+        const filename = getExportFilename(reportData, 'xlsx');
+
+        res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+        res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+        return res.end(xlsxBuffer);
+      } catch (error) {
+        const handled = sendMultiSourceError(res, error);
+        if (handled) return handled;
         return next(error);
       }
     },
@@ -188,7 +337,12 @@ export function createReportController() {
           role: req.user.role,
         });
 
-        const xlsxBuffer = await createReportXlsx(report);
+        // Native Excel charts are an optional enhancement. They are requested
+        // explicitly, so the default export never depends on an external
+        // interpreter and always returns the same workbook.
+        const xlsxBuffer = await createReportXlsx(report, {
+          nativeCharts: req.query.nativeCharts === 'true',
+        });
         const filename = getExportFilename(report, 'xlsx');
 
         res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
@@ -233,6 +387,168 @@ export function createReportController() {
         return next(error);
       }
     },
+
+    async generateReconciliationReport(req, res, next) {
+      try {
+        if (!req.user) {
+          return sendErrorResponse(res, createControllerError(401, 'Unauthorized.'));
+        }
+
+        const reportData = await generateReconciliationReport({
+          body: req.body,
+          userId: req.user.id,
+          role: req.user.role,
+        });
+
+        const entityId = reportData.report.sources?.installation?.datasetId || 'reconciliation';
+        await createReportNotificationSafely({
+          userId: req.user.id,
+          reportTypeId: 'reconciliation',
+          uploadId: entityId,
+          status: 'success',
+        });
+        await createAuditLog({
+          actorId: req.user.id,
+          actorEmail: req.user.email,
+          action: 'REPORT_GENERATED',
+          entityType: 'REPORT',
+          entityId,
+          status: 'SUCCESS',
+          metadata: {
+            reportType: 'reconciliation',
+            title: reportData.report.title,
+            sections: reportData.report.selectedSections,
+            status: reportData.report.status,
+          },
+          ...buildAuditContext(req),
+        });
+
+        return res.status(200).json({ data: toReconciliationJsonResponse(reportData) });
+      } catch (error) {
+        const handled = sendReconciliationError(res, error);
+        if (handled) return handled;
+        return next(error);
+      }
+    },
+
+    async exportReconciliationPdf(req, res, next) {
+      try {
+        if (!req.user) {
+          return sendErrorResponse(res, createControllerError(401, 'Unauthorized.'));
+        }
+
+        const reportData = await generateReconciliationReport({
+          body: req.body,
+          userId: req.user.id,
+          role: req.user.role,
+        });
+
+        const pdfBuffer = await createReportPdf(reportData);
+        await persistGeneratedReport({ userId: req.user.id, reportData, format: 'pdf', buffer: pdfBuffer });
+        const filename = getPdfFilename(reportData);
+
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+        return res.end(pdfBuffer);
+      } catch (error) {
+        const handled = sendReconciliationError(res, error);
+        if (handled) return handled;
+        return next(error);
+      }
+    },
+
+    async exportReconciliationCsv(req, res, next) {
+      try {
+        if (!req.user) {
+          return sendErrorResponse(res, createControllerError(401, 'Unauthorized.'));
+        }
+
+        const reportData = await generateReconciliationReport({
+          body: req.body,
+          userId: req.user.id,
+          role: req.user.role,
+        });
+
+        const csvBuffer = createReportCsv(reportData);
+        await persistGeneratedReport({ userId: req.user.id, reportData, format: 'csv', buffer: csvBuffer });
+        const filename = getExportFilename(reportData, 'csv');
+
+        res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+        res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+        return res.end(csvBuffer);
+      } catch (error) {
+        const handled = sendReconciliationError(res, error);
+        if (handled) return handled;
+        return next(error);
+      }
+    },
+
+    async exportReconciliationXlsx(req, res, next) {
+      try {
+        if (!req.user) {
+          return sendErrorResponse(res, createControllerError(401, 'Unauthorized.'));
+        }
+
+        const reportData = await generateReconciliationReport({
+          body: req.body,
+          userId: req.user.id,
+          role: req.user.role,
+        });
+
+        const xlsxBuffer = await createReportXlsx(reportData);
+        await persistGeneratedReport({ userId: req.user.id, reportData, format: 'xlsx', buffer: xlsxBuffer });
+        const filename = getExportFilename(reportData, 'xlsx');
+
+        res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+        res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+        return res.end(xlsxBuffer);
+      } catch (error) {
+        const handled = sendReconciliationError(res, error);
+        if (handled) return handled;
+        return next(error);
+      }
+    },
+
+    async listReconciliationHistory(req, res, next) {
+      try {
+        if (!req.user) {
+          return sendErrorResponse(res, createControllerError(401, 'Unauthorized.'));
+        }
+
+        const reports = await listGeneratedReports(req.user.id);
+        return res.status(200).json({ data: { reports } });
+      } catch (error) {
+        return next(error);
+      }
+    },
+
+    async downloadReconciliationHistory(req, res, next) {
+      try {
+        if (!req.user) {
+          return sendErrorResponse(res, createControllerError(401, 'Unauthorized.'));
+        }
+
+        const report = await getGeneratedReportForUser(req.user.id, req.params.reportId);
+        if (!report || report.status !== 'ready') {
+          return sendErrorResponse(res, createControllerError(404, 'Generated report not found.'));
+        }
+
+        const artifact = await loadGeneratedReportArtifact(report);
+        if (!artifact) {
+          return sendErrorResponse(
+            res,
+            createControllerError(410, 'The stored file for this report is no longer available.'),
+          );
+        }
+
+        const filename = buildDownloadFilename(report.title, report.format);
+        res.setHeader('Content-Type', artifact.contentType);
+        res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+        return res.end(artifact.buffer);
+      } catch (error) {
+        return next(error);
+      }
+    },
   };
 }
 
@@ -267,9 +583,11 @@ async function createReportNotificationSafely({ userId, reportTypeId, uploadId, 
 function getReportLabel(reportTypeId) {
   if (reportTypeId === 'profile') return 'Dataset Profile Report';
   if (reportTypeId === 'quality') return 'Data Quality Report';
-  if (reportTypeId === 'schema-comparison') return 'Schema Comparison Report';
+  if (reportTypeId === 'schema-comparison') return 'Column Comparison Report';
   if (reportTypeId === 'dashboard') return 'Dashboard Summary Report';
   if (reportTypeId === 'analytics') return 'Analytical Insights Report';
+  if (reportTypeId === 'reconciliation') return 'Smart Meter Communication Reconciliation';
+  if (reportTypeId === 'multi-source') return 'Multi-Source Analytical Report';
   return 'Report';
 }
 
@@ -277,4 +595,36 @@ function createControllerError(statusCode, message) {
   const error = new Error(message);
   error.statusCode = statusCode;
   return error;
+}
+
+function sendReconciliationError(res, error) {
+  if (error.statusCode && error.validation) {
+    res.status(error.statusCode).json({
+      success: false,
+      error: { code: error.code || 'RECONCILIATION_REPORT_NOT_GENERATABLE', message: error.message },
+      data: { validation: error.validation },
+    });
+    return res;
+  }
+  if (error.statusCode) {
+    sendErrorResponse(res, error);
+    return res;
+  }
+  return null;
+}
+
+function sendMultiSourceError(res, error) {
+  if (error.statusCode && error.validation) {
+    res.status(error.statusCode).json({
+      success: false,
+      error: { code: error.code || 'MULTI_SOURCE_REPORT_NOT_GENERATABLE', message: error.message },
+      data: { validation: error.validation },
+    });
+    return res;
+  }
+  if (error.statusCode) {
+    sendErrorResponse(res, error);
+    return res;
+  }
+  return null;
 }

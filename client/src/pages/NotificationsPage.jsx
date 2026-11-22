@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState, useCallback } from 'react';
 import { getApiErrorMessage } from '../services/apiClient';
 import Section from '../components/ui/Section';
 import Card, { CardBody, CardHeader } from '../components/ui/Card';
@@ -13,6 +13,9 @@ import {
   markAllNotificationsRead,
   markNotificationRead,
 } from '../services/notificationService';
+import { useNotificationCount } from '../hooks/useNotificationCount';
+
+const PAGE_LIMIT = 100;
 
 const statusOptions = [
   { value: '', label: 'All notifications' },
@@ -52,6 +55,10 @@ export default function NotificationsPage() {
   const [markingAll, setMarkingAll] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
   const [successMessage, setSuccessMessage] = useState('');
+  const [truncated, setTruncated] = useState(false);
+
+  // The shared count is the single source of truth for the page and the top bar.
+  const { unreadCount, decrement, setUnreadCount, refresh } = useNotificationCount();
 
   useEffect(() => {
     let active = true;
@@ -61,13 +68,17 @@ export default function NotificationsPage() {
       setErrorMessage('');
 
       try {
-        const rows = await fetchNotifications({
-          status: statusFilter || undefined,
-          limit: 100,
-        });
+        const [rows] = await Promise.all([
+          fetchNotifications({
+            status: statusFilter || undefined,
+            limit: PAGE_LIMIT,
+          }),
+          refresh(),
+        ]);
 
         if (active) {
           setNotifications(rows);
+          setTruncated(rows.length >= PAGE_LIMIT);
         }
       } catch (error) {
         if (active) {
@@ -85,12 +96,7 @@ export default function NotificationsPage() {
     return () => {
       active = false;
     };
-  }, [statusFilter]);
-
-  const unreadCount = useMemo(
-    () => notifications.filter((notification) => notification.status === 'UNREAD').length,
-    [notifications],
-  );
+  }, [statusFilter, refresh]);
 
   async function handleMarkRead(notificationId) {
     setUpdatingId(notificationId);
@@ -98,10 +104,14 @@ export default function NotificationsPage() {
     setSuccessMessage('');
 
     try {
+      const wasUnread = notifications.some((item) => item.id === notificationId && item.status === 'UNREAD');
       const updated = await markNotificationRead(notificationId);
       setNotifications((current) =>
         current.map((notification) => (notification.id === updated.id ? updated : notification)),
       );
+      if (wasUnread) {
+        decrement(1);
+      }
       setSuccessMessage('Notification marked as read.');
     } catch (error) {
       setErrorMessage(getApiErrorMessage(error, 'Unable to mark notification as read.'));
@@ -129,6 +139,7 @@ export default function NotificationsPage() {
         ),
       );
       setSuccessMessage(`${result.modifiedCount ?? 0} notification${result.modifiedCount === 1 ? '' : 's'} marked as read.`);
+      setUnreadCount(0);
     } catch (error) {
       setErrorMessage(getApiErrorMessage(error, 'Unable to mark all notifications as read.'));
     } finally {
@@ -140,7 +151,7 @@ export default function NotificationsPage() {
     <Section className="space-y-6">
       <PageHeader
         title="Notifications"
-        subtitle="Review upload, quality, schema, report, and system notifications from your workspace."
+        subtitle="Review updates about uploads, data quality, column changes, reports, and your account."
         actions={
           <Button
             variant="outline"
@@ -169,7 +180,12 @@ export default function NotificationsPage() {
         <CardHeader className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
           <div>
             <h3 className="text-lg font-semibold">Notification center</h3>
-            <p className="text-sm text-base-content/60">{unreadCount} unread in current view.</p>
+            <p className="text-sm text-base-content/60">
+              {unreadCount} unread
+              {truncated
+                ? ` · showing the ${PAGE_LIMIT} most recent notifications; older notifications are not included`
+                : ' · showing all matching notifications'}
+            </p>
           </div>
           <Select
             label="Filter"

@@ -1,12 +1,14 @@
+import { hasPermission } from '../config/permissions.js';
 import { sendErrorResponse } from './errorHandler.js';
 
-export function authorize(allowedRoles = []) {
-  return function authorizeRole(req, res, next) {
+/** Allows the request only when the authenticated user's role grants `permission`. */
+export function requirePermission(permission) {
+  return function authorizePermission(req, res, next) {
     if (!req.user) {
       return sendErrorResponse(res, createAuthorizationError(401, 'Unauthorized.'));
     }
 
-    if (allowedRoles.length > 0 && !allowedRoles.includes(req.user.role)) {
+    if (!hasPermission(req.user.role, permission)) {
       return sendErrorResponse(res, createAuthorizationError(403, 'Forbidden.'));
     }
 

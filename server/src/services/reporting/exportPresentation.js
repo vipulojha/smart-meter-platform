@@ -64,7 +64,7 @@ function operationalCards(op) {
     { title: 'Low Balance', value: op.lowBalanceCount, description: threshold('LOW_ACCOUNT_BALANCE_INR', 'Rs'), tone: 'warning' },
     { title: 'E-Balance', value: op.eBalanceCount, description: threshold('E_BALANCE_ACTIVE_INR', 'Rs'), tone: 'neutral' },
     { title: 'SOV Stuck', value: op.sovStuckCount, description: 'Valve stuck issues', tone: 'error' },
-    { title: 'Tamper Indicators', value: op.tamperAlertMetersCount, description: 'Meters with a non-zero counter', tone: 'warning' },
+    { title: 'Tamper Indicators', value: op.tamperAlertMetersCount, description: 'Meters with a non-zero tamper counter on any record in the period', tone: 'warning' },
   ];
 }
 
@@ -89,9 +89,9 @@ function sourceNotes(report) {
   }
   if (report.operationalSummary) {
     const op = report.operationalSummary;
-    notes.unshift({ title: 'Telemetry population', text: 'Observed meters sent at least one telemetry record in the observed period. Not the installed fleet. RSSI (raw) has no verified physical unit. Tamper indicators are non-zero counters, not verified event counts.' });
+    notes.unshift({ title: 'Telemetry population', text: 'Observed meters sent at least one telemetry record in the observed period. Not the installed fleet. RSSI (raw) has no verified physical unit. Tamper indicators are non-zero counters, not verified event counts. The tamper KPI counts meters whose counter is non-zero on any record in the period; the exception table reports each meter\'s latest reading.' });
     if (op.exceptionCount != null) {
-      notes.push({ title: 'Observed Meter Exceptions & Attention', text: `${op.exceptionCount} observed meters require review on ${op.reportingDate}. Exceptions refer to the telemetry population only.` });
+      notes.push({ title: 'Observed Meter Exceptions & Attention', text: `${op.exceptionCount} observed meters require review on ${op.reportingDate}, based on each meter's latest reading. Exceptions refer to the telemetry population only.` });
     }
   }
   return notes;

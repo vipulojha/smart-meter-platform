@@ -8,6 +8,7 @@ import Button from '../../components/ui/Button';
 import Input from '../../components/ui/Input';
 import { login } from '../../services/authService';
 import { getApiErrorMessage } from '../../services/apiClient';
+import { useRegistrationEnabled } from '../../hooks/useRegistrationEnabled';
 
 export default function LoginPage() {
   const [searchParams] = useSearchParams();
@@ -17,7 +18,8 @@ export default function LoginPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
-  const [rememberMe, setRememberMe] = useState(true);
+  const [rememberMe, setRememberMe] = useState(false);
+  const registrationEnabled = useRegistrationEnabled();
   const [errorMessage, setErrorMessage] = useState('');
   const navigate = useNavigate();
 
@@ -39,7 +41,7 @@ export default function LoginPage() {
     setLoading(true);
 
     try {
-      await login({ email: trimmedEmail, password });
+      await login({ email: trimmedEmail, password, rememberMe });
       navigate('/dashboard', { replace: true });
     } catch (error) {
       setErrorMessage(
@@ -61,27 +63,27 @@ export default function LoginPage() {
         />
 
         {location.state?.registered && !errorMessage ? (
-          <div role="status" className="rounded-lg border border-success/30 bg-success/10 p-4 text-sm text-on-surface">
-            Account created successfully. Please sign in.
+          <div role="status" className="flex items-start gap-3 rounded-xl border border-success/30 bg-success/10 p-4 text-sm text-success">
+            <span className="material-symbols-outlined text-success text-lg mt-0.5">check_circle</span>
+            <div className="space-y-1">
+              <p className="text-success">Account created successfully. Please sign in.</p>
+            </div>
           </div>
         ) : null}
 
         {sessionExpired && !errorMessage ? (
-          <div
-            role="status"
-            className="flex items-center gap-3 rounded-xl border border-warning/30 bg-warning/10 p-3.5 text-xs text-warning-content dark:text-warning"
-          >
-            <span className="material-symbols-outlined text-warning text-lg">info</span>
-            <span>Your session has expired. Please sign in again to continue.</span>
+          <div className="flex items-start gap-3 rounded-xl border border-warning/30 bg-warning/10 p-4 text-sm text-warning">
+            <span className="material-symbols-outlined text-warning text-lg mt-0.5">info</span>
+            <div className="space-y-1">
+              <p className="font-semibold">Session expired.</p>
+              <p className="text-warning">Your session has expired. Please sign in again to continue.</p>
+            </div>
           </div>
         ) : null}
 
         {errorMessage ? (
-          <div
-            role="alert"
-            className="flex items-center gap-3 rounded-xl border border-rose-200 bg-rose-50/80 p-4 text-xs text-rose-800 dark:border-rose-900/50 dark:bg-rose-950/30 dark:text-rose-300"
-          >
-            <span className="material-symbols-outlined text-rose-600 text-lg">error</span>
+          <div role="alert" className="flex items-start gap-3 rounded-xl border border-error/30 bg-error/10 p-4 text-sm text-error">
+            <span className="material-symbols-outlined text-error text-lg mt-0.5">error</span>
             <span>{errorMessage}</span>
           </div>
         ) : null}
@@ -112,8 +114,10 @@ export default function LoginPage() {
           />
 
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <RememberMe checked={rememberMe} onChange={(event) => setRememberMe(event.target.checked)} disabled={loading} />
-            <Link to="/forgot-password" className="text-xs font-semibold text-primary hover:text-accent-hover transition-colors">
+            <div className="flex items-center gap-2">
+              <RememberMe checked={rememberMe} onChange={(e) => setRememberMe(e.target.checked)} disabled={loading} />
+            </div>
+            <Link to="/forgot-password" className="text-xs font-semibold text-primary hover:text-accent-hover transition-colors underline underline-offset-2">
               Forgot password?
             </Link>
           </div>
@@ -122,12 +126,16 @@ export default function LoginPage() {
             {loading ? 'Signing in…' : 'Sign in'}
           </Button>
         </form>
-        <p className="text-center text-xs text-on-surface-variant">
-          Don't have an account?{' '}
-          <Link to="/register" className="rounded font-semibold text-primary hover:text-accent-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-primary">
-            Create an account
-          </Link>
-        </p>
+        {registrationEnabled ? (
+          <p className="text-center text-xs text-on-surface-variant">
+            Don't have an account?{' '}
+            <Link to="/register" className="rounded font-semibold text-primary hover:text-accent-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-primary">
+              Create an account
+            </Link>
+          </p>
+        ) : (
+          <p className="text-center text-xs text-on-surface-variant">Need an account? Ask your administrator.</p>
+        )}
       </div>
     </AuthCard>
   );

@@ -1,20 +1,20 @@
 ﻿const REPORT_TYPES = {
   PROFILE: {
     id: 'profile',
-    label: 'Dataset Profile Report',
-    description: 'Dataset summary, file information, and important profiling statistics.',
+    label: 'Dataset Summary Report',
+    description: 'A summary of the file, its columns, and important values.',
     exportable: true,
   },
   QUALITY: {
     id: 'quality',
     label: 'Data Quality Report',
-    description: 'Quality score, missing-value summary, duplicate summary, and column quality metrics.',
+    description: 'A summary of missing values, repeated values, and data checks.',
     exportable: true,
   },
   SCHEMA_COMPARISON: {
     id: 'schema-comparison',
-    label: 'Schema Comparison Report',
-    description: 'Schema changes between two uploaded datasets.',
+    label: 'Column Comparison Report',
+    description: 'Changes in columns between two datasets.',
     exportable: true,
   },
   DASHBOARD: {
@@ -25,8 +25,8 @@
   },
   ANALYTICS: {
     id: 'analytics',
-    label: 'Analytical Insights Report',
-    description: 'Persisted visualization definitions and bounded analytical results for a dataset sheet.',
+    label: 'Dataset Insights Report',
+    description: 'Charts and summaries from the selected dataset.',
     exportable: true,
   },
 };

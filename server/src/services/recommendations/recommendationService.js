@@ -25,7 +25,7 @@ export async function getDatasetRecommendations({ uploadId, userId, role }) {
     engine: {
       type: 'PROFILE_RULES',
       version: '1.0.0',
-      description: 'Deterministic recommendations generated from parsed dataset profile, schema, and validation metadata.',
+      description: 'Suggestions based on the dataset’s data quality and contents.',
     },
     summary: {
       totalRecommendations: recommendations.length,
@@ -48,9 +48,9 @@ function addQualityRecommendations(recommendations, dataset) {
       id: 'quality-score-critical',
       severity: 'critical',
       category: 'Quality',
-      title: 'Prioritize dataset quality remediation',
+      title: 'Review dataset quality',
       description: `Overall quality is ${qualityScore}%, which is below the production review threshold.`,
-      action: 'Review validation issues, missing values, duplicate rows, and type consistency before using this dataset in reports.',
+      action: 'Review data checks, missing values, duplicate rows, and inconsistent values before using this dataset in reports.',
       metric: `${qualityScore}% quality`,
       confidence: 'high',
     }));
@@ -62,9 +62,9 @@ function addQualityRecommendations(recommendations, dataset) {
       id: 'quality-score-warning',
       severity: 'warning',
       category: 'Quality',
-      title: 'Improve dataset quality before downstream analysis',
+      title: 'Improve dataset quality before analysis',
       description: `Overall quality is ${qualityScore}%, leaving room for cleanup before analytics decisions.`,
-      action: 'Resolve the largest quality contributors first, then regenerate the profile.',
+      action: 'Start with the biggest data quality issues, then review the dataset again.',
       metric: `${qualityScore}% quality`,
       confidence: 'high',
     }));
@@ -82,7 +82,7 @@ function addCompletenessRecommendations(recommendations, dataset, columns) {
       category: 'Completeness',
       title: 'Address missing values',
       description: `Dataset completeness is ${completeness}% with ${missingValues} missing value${missingValues === 1 ? '' : 's'}.`,
-      action: 'Fill required meter fields, remove unusable rows, or document null-handling rules before export.',
+      action: 'Fill in required meter columns, remove unusable rows, or explain why values are missing before export.',
       metric: `${completeness}% complete`,
       confidence: 'high',
     }));
@@ -100,7 +100,7 @@ function addCompletenessRecommendations(recommendations, dataset, columns) {
         category: 'Completeness',
         title: `Review missing values in ${column.label}`,
         description: `${column.label} is ${100 - nullPercentage}% complete.`,
-        action: 'Confirm whether the column is optional; otherwise fix upstream collection or import mapping.',
+        action: 'Confirm whether the column is optional. If it is required, check the source file and how it was imported.',
         metric: `${nullPercentage}% missing`,
         confidence: 'high',
       }));
@@ -116,10 +116,10 @@ function addConsistencyRecommendations(recommendations, dataset, validation) {
     recommendations.push(buildRecommendation({
       id: 'inconsistent-types',
       severity: 'warning',
-      category: 'Schema',
-      title: 'Standardize inconsistent column values',
-      description: `${inconsistentTypes} inconsistent type value${inconsistentTypes === 1 ? '' : 's'} detected during profiling.`,
-      action: 'Normalize source formats for numeric, date, and categorical fields before comparing schemas.',
+      category: 'Columns',
+      title: 'Make column values consistent',
+      description: `${inconsistentTypes} value${inconsistentTypes === 1 ? '' : 's'} do not follow a consistent format.`,
+      action: 'Check that numbers, dates, and category names use a consistent format before comparing columns.',
       metric: `${inconsistentTypes} inconsistent values`,
       confidence: 'medium',
     }));
@@ -129,11 +129,11 @@ function addConsistencyRecommendations(recommendations, dataset, validation) {
     recommendations.push(buildRecommendation({
       id: 'validation-issues',
       severity: errorCount > 0 ? 'critical' : 'warning',
-      category: 'Validation',
-      title: 'Resolve parser validation notes',
-      description: `${issues.length} validation note${issues.length === 1 ? '' : 's'} detected; ${errorCount} require immediate attention.`,
-      action: 'Open the dataset profile, review validation notes, and re-upload corrected data if needed.',
-      metric: `${issues.length} validation notes`,
+      category: 'Data checks',
+      title: 'Review file import notes',
+      description: `${issues.length} data check${issues.length === 1 ? '' : 's'} need review; ${errorCount} require immediate attention.`,
+      action: 'Open the dataset summary, review the notes, and upload corrected data if needed.',
+      metric: `${issues.length} data checks`,
       confidence: 'high',
     }));
   }
@@ -149,7 +149,7 @@ function addDuplicateRecommendations(recommendations, dataset, columns) {
       category: 'Duplicates',
       title: 'Review duplicate rows',
       description: `${duplicateRows} duplicate row${duplicateRows === 1 ? '' : 's'} detected.`,
-      action: 'Confirm whether duplicates represent repeated meter readings or ingestion duplicates before reporting.',
+      action: 'Check whether repeated rows are separate meter readings or duplicate rows from the same upload before reporting.',
       metric: `${duplicateRows} duplicate rows`,
       confidence: 'medium',
     }));
@@ -166,7 +166,7 @@ function addDuplicateRecommendations(recommendations, dataset, columns) {
         category: 'Duplicates',
         title: `Check repeated values in ${column.label}`,
         description: `${column.label} contains ${column.profile?.duplicateCount ?? 0} duplicate value${(column.profile?.duplicateCount ?? 0) === 1 ? '' : 's'}.`,
-        action: 'Use this signal to decide whether the column is a useful identifier, category, or aggregation dimension.',
+        action: 'Decide whether repeated values are expected for this column.',
         metric: `${column.profile?.duplicateCount ?? 0} duplicates`,
         confidence: 'medium',
       }));
@@ -183,11 +183,11 @@ function addOutlierRecommendations(recommendations, columns) {
       recommendations.push(buildRecommendation({
         id: `column-outliers-${column.key}`,
         severity: 'warning',
-        category: 'Anomalies',
-        title: `Investigate outliers in ${column.label}`,
-        description: `${outlierCount} bounded outlier sample${outlierCount === 1 ? '' : 's'} detected in ${column.label}.`,
-        action: 'Compare outlier values against meter operating ranges before using this column in trend analysis.',
-        metric: `${outlierCount} outlier samples`,
+        category: 'Unusual values',
+        title: `Review unusual values in ${column.label}`,
+        description: `${outlierCount} unusual value${outlierCount === 1 ? '' : 's'} found in ${column.label}.`,
+        action: 'Compare these values with expected meter operating ranges before using this column in trend analysis.',
+        metric: `${outlierCount} unusual values`,
         confidence: 'medium',
       }));
     });
@@ -199,9 +199,9 @@ function addStructureRecommendations(recommendations, parsedDataset) {
       id: 'empty-structure',
       severity: 'critical',
       category: 'Structure',
-      title: 'Verify dataset contains usable rows and columns',
-      description: 'Parsed dataset has no usable rows or columns.',
-      action: 'Check the source file, header row, selected worksheet, and import format.',
+      title: 'Check the uploaded file',
+      description: 'No usable rows or columns were found in this dataset.',
+      action: 'Check that the file has a header row and contains data on the selected sheet, then upload it again.',
       metric: `${parsedDataset.rowCount ?? 0} rows, ${parsedDataset.columnCount ?? 0} columns`,
       confidence: 'high',
     }));
@@ -213,9 +213,9 @@ function addStructureRecommendations(recommendations, parsedDataset) {
       id: 'narrow-dataset',
       severity: 'info',
       category: 'Structure',
-      title: 'Confirm dataset has enough fields for analysis',
-      description: 'Dataset has fewer than two columns, limiting profiling and analytics value.',
-      action: 'Verify the upload includes meter identifiers, timestamps, readings, and operational fields where applicable.',
+      title: 'Check whether the dataset has enough columns',
+      description: 'With fewer than two columns, there is less information to analyze.',
+      action: 'Check whether the file should include additional columns, such as meter IDs, dates, readings, or status.',
       metric: `${parsedDataset.columnCount ?? 0} column${parsedDataset.columnCount === 1 ? '' : 's'}`,
       confidence: 'medium',
     }));
@@ -227,8 +227,8 @@ function addStructureRecommendations(recommendations, parsedDataset) {
       severity: 'info',
       category: 'Readiness',
       title: 'Dataset is ready for reporting',
-      description: 'Profile, completeness, validation, and anomaly checks do not show immediate remediation needs.',
-      action: 'Proceed with dashboard analysis, schema comparison, or report export.',
+      description: 'Data quality and unusual-value checks found no issues that need immediate attention.',
+      action: 'Explore the dashboard, compare columns, or create a report.',
       metric: `${parsedDataset.rowCount ?? 0} profiled rows`,
       confidence: 'high',
     }));

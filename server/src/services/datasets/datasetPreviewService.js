@@ -8,6 +8,7 @@ import { createNotification } from '../notifications/notificationService.js';
 import { resolveParser } from '../parsing/parserRegistry.js';
 import { assertCanAccessDataset } from './datasetAccessService.js';
 import { logger } from '../../utils/logger.js';
+import { resolveDatasetFilePath } from '../../config/storagePaths.js';
 
 const PARSER_VERSION = '1.1.1';
 const PREVIEW_LIMIT = 25;
@@ -31,7 +32,9 @@ export async function ensureParsedDataset(uploadId, access) {
     throw createHttpError(404, 'Uploaded dataset not found.');
   }
 
-  const fileExists = await doesFileExist(upload.storagePath);
+  // The stored absolute path may predate a move of the data folder; locate the file first.
+  const located = { ...upload, storagePath: await resolveDatasetFilePath(upload.storagePath) };
+  const fileExists = await doesFileExist(located.storagePath);
   if (!fileExists) {
     await persistParsedDataset(upload._id, {
       parserType: getFileExtension(upload.originalName) === '.csv' ? 'CSV' : 'XLSX',
@@ -57,7 +60,7 @@ export async function ensureParsedDataset(uploadId, access) {
   const parser = resolveParser({
     fileExtension: getFileExtension(upload.originalName),
     mimeType: upload.mimeType,
-    storagePath: upload.storagePath,
+    storagePath: located.storagePath,
   });
 
   if (!parser) {
@@ -69,7 +72,7 @@ export async function ensureParsedDataset(uploadId, access) {
     return { upload, parsedDataset: existing };
   }
 
-  const parsedDataset = await parseAndPersist(upload, parser);
+  const parsedDataset = await parseAndPersist(located, parser);
   return { upload, parsedDataset };
 }
 

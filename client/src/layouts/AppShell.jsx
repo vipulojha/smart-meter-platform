@@ -8,7 +8,8 @@ const routeLabels = {
   dashboard: 'Dashboard',
   upload: 'Datasets',
   compare: 'Compare',
-  schema: 'Schema',
+  combine: 'Combine',
+  schema: 'Columns',
   profile: 'Profile',
   analytics: 'Analytics',
   recommendations: 'Recommendations',
@@ -98,7 +99,7 @@ export default function AppShell() {
     <div className="min-h-screen bg-surface text-on-surface antialiased">
       <a
         href="#main-content"
-        className="sr-only z-[100] rounded-lg bg-primary px-4 py-2 text-white focus:not-sr-only focus:fixed focus:left-4 focus:top-4 shadow-md"
+        className="sr-only z-[100] rounded-lg bg-primary px-4 py-2 text-primary-content focus:not-sr-only focus:fixed focus:left-4 focus:top-4 shadow-md"
       >
         Skip to main content
       </a>

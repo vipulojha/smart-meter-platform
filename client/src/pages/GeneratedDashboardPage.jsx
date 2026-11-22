@@ -22,6 +22,7 @@ import Spinner from '../components/ui/Spinner';
 import Modal from '../components/ui/Modal';
 import VisualizationCard from '../components/analytics/VisualizationCard';
 import DatasetWorkflow from '../components/datasets/DatasetWorkflow';
+import MultiSourceReportWizard from '../components/reports/MultiSourceReportWizard';
 
 import {
   CANONICAL_SECTION_KEYS,
@@ -84,7 +85,7 @@ export default function GeneratedDashboardPage() {
         setUploadId((current) => current || (validUploads.some((row) => row.id === requestedDataset) ? requestedDataset : validUploads[0]?.id || ''));
       })
       .catch((error) => {
-        if (active) setErrorMessage(getApiErrorMessage(error, 'Unable to load dataset listing.'));
+        if (active) setErrorMessage(getApiErrorMessage(error, 'We couldn’t load your datasets. Refresh the page and try again.'));
       });
     return () => {
       active = false;
@@ -144,7 +145,7 @@ export default function GeneratedDashboardPage() {
             navigate('/unauthorized', { replace: true });
             return;
           }
-          setErrorMessage(getApiErrorMessage(error, 'Failed to load analytical dashboard.'));
+          setErrorMessage(getApiErrorMessage(error, 'We couldn’t load this dashboard. Try again.'));
         }
       })
       .finally(() => {
@@ -175,7 +176,7 @@ export default function GeneratedDashboardPage() {
           if (!active) return;
           setResults((prev) => ({
             ...prev,
-            [visual.id]: { data: [], error: getApiErrorMessage(error, 'Calculation failed') },
+            [visual.id]: { data: [], error: getApiErrorMessage(error, 'We couldn’t load this chart. Try again or choose a different chart.') },
           }));
         })
         .finally(() => {
@@ -206,12 +207,13 @@ export default function GeneratedDashboardPage() {
       setVisuals(saved.visuals || recommended);
       setSuccessMessage(`Regenerated ${recommended.length} visuals successfully.`);
     } catch (error) {
-      setErrorMessage(getApiErrorMessage(error, 'Failed to regenerate analytical visuals.'));
+      setErrorMessage(getApiErrorMessage(error, 'We couldn’t refresh the charts. Try again.'));
     } finally {
       setRegenerating(false);
     }
   };
 
+  const [multiSourceWizardOpen, setMultiSourceWizardOpen] = useState(false);
   const [exportingFormat, setExportingFormat] = useState('');
 
   const handleExport = async (format) => {
@@ -223,7 +225,7 @@ export default function GeneratedDashboardPage() {
       const filename = await downloadReport('analytics', uploadId, format, { includeVisuals: true, sheet: sheetName, viewMode });
       setSuccessMessage(`${format.toUpperCase()} dashboard exported as ${filename}.`);
     } catch (error) {
-      setErrorMessage(getApiErrorMessage(error, `Failed to export ${format.toUpperCase()}`));
+      setErrorMessage(getApiErrorMessage(error, `We couldn’t download the ${format.toUpperCase()} file. Try again.`));
     } finally {
       setExportingFormat('');
     }
@@ -350,7 +352,7 @@ export default function GeneratedDashboardPage() {
         .catch((error) => {
           if (!active) return;
           setDrilldown(null);
-          setDrilldownError(getApiErrorMessage(error, 'Failed to load meter investigation data.'));
+          setDrilldownError(getApiErrorMessage(error, 'We couldn’t load details for this meter. Try again.'));
         })
         .finally(() => {
           if (active) setDrilldownLoading(false);
@@ -462,6 +464,16 @@ export default function GeneratedDashboardPage() {
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <Button
+              variant="primary"
+              size="sm"
+              onClick={() => setMultiSourceWizardOpen(true)}
+              className="flex items-center gap-1.5"
+              aria-describedby="multi-dataset-report-description"
+            >
+              <span className="material-symbols-outlined text-sm" aria-hidden="true">library_books</span>
+              <span>Create Multi-Dataset Report</span>
+            </Button>
+            <Button
               variant="outline"
               size="sm"
               onClick={() => navigate('/upload')}
@@ -548,6 +560,7 @@ export default function GeneratedDashboardPage() {
           </div>
         }
       />
+      <p id="multi-dataset-report-description" className="-mt-2 text-xs text-on-surface-variant">Upload or select multiple datasets to generate one consolidated analytical report.</p>
 
       {/* Top High-Level Context Banner */}
       <Card className="rounded-lg border border-outline-variant/30 bg-surface-container-lowest shadow-xs">
@@ -618,7 +631,7 @@ export default function GeneratedDashboardPage() {
           <CardBody className="p-5 space-y-4">
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div className="flex items-center gap-2.5">
-                <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary text-white shadow-xs">
+                <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary text-primary-content shadow-xs">
                   <span className="material-symbols-outlined text-[22px]" aria-hidden="true">sensors</span>
                 </span>
                 <div>
@@ -737,7 +750,7 @@ export default function GeneratedDashboardPage() {
                 <div>
                   <h2 className="text-sm font-bold text-on-surface tracking-tight">Detected Source Populations</h2>
                   <p className="text-xs text-on-surface-variant">
-                    Each source below is reported on its own population. No record-level join is applied between sources.
+                    Each source below is shown separately. Rows are not matched or combined across sources.
                   </p>
                 </div>
               </div>
@@ -813,7 +826,7 @@ export default function GeneratedDashboardPage() {
                     <div className="text-lg font-bold text-on-surface">{metadata.commandSummary.totalCommandRows}</div>
                   </div>
                   <ul className="space-y-0.5 pt-1">
-                    {metadata.commandSummary.statusCounts.map((entry) => (
+                    {(metadata.commandSummary.statusCounts || []).map((entry) => (
                       <li key={entry.value} className="flex items-center justify-between text-[10px] text-on-surface-variant">
                         <span>{entry.value}</span>
                         <span className="font-mono font-semibold text-on-surface">{entry.count}</span>
@@ -861,7 +874,7 @@ export default function GeneratedDashboardPage() {
                 <ul className="space-y-0.5">
                   {metadata.excludedSheets.map((sheet) => (
                     <li key={`${sheet.sheetName}-${sheet.sheetIndex}`} className="text-[10px] text-on-surface-variant">
-                      <span className="font-mono font-semibold text-on-surface">{sheet.sheetName}</span> — {sheet.exclusionReason.replace(/_/g, ' ')}
+                      <span className="font-mono font-semibold text-on-surface">{sheet.sheetName}</span> - {(sheet.exclusionReason || 'not available for analysis').replace(/_/g, ' ')}
                       {sheet.detail ? `: ${sheet.detail}` : ''}
                     </li>
                   ))}
@@ -876,15 +889,15 @@ export default function GeneratedDashboardPage() {
       {loading ? (
         <div className="flex min-h-64 flex-col items-center justify-center gap-3 rounded-lg border border-outline-variant/30 bg-surface-container-lowest p-8" role="status">
           <Spinner size="lg" />
-          <p className="text-sm font-semibold text-on-surface">Loading Analytical Dashboard…</p>
-          <p className="text-xs text-on-surface-variant">Querying dataset dimensions and preparing visual widgets.</p>
+          <p className="text-sm font-semibold text-on-surface">Loading dashboard…</p>
+          <p className="text-xs text-on-surface-variant">Preparing summaries and charts from your data.</p>
         </div>
       ) : visuals.length === 0 ? (
         /* Empty state */
         <Card className="rounded-lg border border-outline-variant/30 bg-surface-container-lowest p-8 text-center">
           <EmptyState
-            title="No Visuals Generated Yet"
-            description="Generate visualizations from the fields, metrics, and categories in this dataset."
+            title="No charts yet"
+            description="Create charts from the columns in this dataset."
             action={
               <Button variant="primary" onClick={handleRegenerate} disabled={regenerating} className="flex items-center gap-2">
                 <span className="material-symbols-outlined text-sm" aria-hidden="true">auto_awesome</span>
@@ -906,7 +919,7 @@ export default function GeneratedDashboardPage() {
                     onClick={() => setViewMode('curated')}
                     className={`flex items-center gap-1.5 rounded-md px-3 py-1 transition-all ${
                       viewMode === 'curated'
-                        ? 'bg-primary text-white shadow-xs'
+                        ? 'bg-primary text-primary-content shadow-xs'
                         : 'text-on-surface-variant hover:text-on-surface'
                     }`}
                   >
@@ -918,7 +931,7 @@ export default function GeneratedDashboardPage() {
                     onClick={() => setViewMode('all')}
                     className={`flex items-center gap-1.5 rounded-md px-3 py-1 transition-all ${
                       viewMode === 'all'
-                        ? 'bg-primary text-white shadow-xs'
+                        ? 'bg-primary text-primary-content shadow-xs'
                         : 'text-on-surface-variant hover:text-on-surface'
                     }`}
                   >
@@ -942,7 +955,7 @@ export default function GeneratedDashboardPage() {
               onClick={() => setActiveSection('all')}
               className={`rounded-md px-3 py-1 text-xs font-semibold transition-all ${
                 activeSection === 'all'
-                  ? 'bg-primary text-white shadow-xs'
+                  ? 'bg-primary text-primary-content shadow-xs'
                   : 'text-on-surface-variant hover:bg-surface-container hover:text-on-surface'
               }`}
             >
@@ -965,13 +978,13 @@ export default function GeneratedDashboardPage() {
                   }}
                   className={`flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-semibold whitespace-nowrap transition-all ${
                     isSelected
-                      ? 'bg-primary text-white shadow-xs'
+                      ? 'bg-primary text-primary-content shadow-xs'
                       : 'text-on-surface-variant hover:bg-surface-container hover:text-on-surface'
                   }`}
                 >
                   <span className="material-symbols-outlined text-[15px]" aria-hidden="true">{cfg.icon}</span>
                   <span>{cfg.label}</span>
-                  <span className={`ml-1 rounded px-1.5 py-0.2 font-mono text-[10px] ${isSelected ? 'bg-white/20 text-white' : 'bg-surface-container-high text-on-surface-variant'}`}>
+                  <span className={`ml-1 rounded px-1.5 py-0.2 font-mono text-[10px] ${isSelected ? 'bg-white/20 text-primary-content' : 'bg-surface-container-high text-on-surface-variant'}`}>
                     {count}
                   </span>
                 </button>
@@ -1031,7 +1044,7 @@ export default function GeneratedDashboardPage() {
                           onClick={() => setExceptionFilter('all')}
                           className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-all ${
                             exceptionFilter === 'all'
-                              ? 'bg-primary text-white shadow-xs'
+                              ? 'bg-primary text-primary-content shadow-xs'
                               : 'bg-surface text-on-surface-variant hover:bg-surface-container hover:text-on-surface border border-outline-variant/20'
                           }`}
                         >
@@ -1053,7 +1066,7 @@ export default function GeneratedDashboardPage() {
                           onClick={() => setExceptionFilter('low_battery')}
                           className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-all ${
                             exceptionFilter === 'low_battery'
-                              ? 'bg-amber-600 text-white shadow-xs'
+                              ? 'bg-amber-600 text-amber-950 shadow-xs'
                               : 'bg-surface text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/20 border border-amber-200 dark:border-amber-900/30'
                           }`}
                         >
@@ -1064,7 +1077,7 @@ export default function GeneratedDashboardPage() {
                           onClick={() => setExceptionFilter('low_balance')}
                           className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-all ${
                             exceptionFilter === 'low_balance'
-                              ? 'bg-primary text-white shadow-xs'
+                              ? 'bg-primary text-primary-content shadow-xs'
                               : 'bg-surface text-on-surface-variant hover:bg-surface-container hover:text-on-surface border border-outline-variant/20'
                           }`}
                         >
@@ -1075,7 +1088,7 @@ export default function GeneratedDashboardPage() {
                           onClick={() => setExceptionFilter('e_balance')}
                           className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-all ${
                             exceptionFilter === 'e_balance'
-                              ? 'bg-primary text-white shadow-xs'
+                              ? 'bg-primary text-primary-content shadow-xs'
                               : 'bg-surface text-on-surface-variant hover:bg-surface-container hover:text-on-surface border border-outline-variant/20'
                           }`}
                         >
@@ -1097,7 +1110,7 @@ export default function GeneratedDashboardPage() {
                           onClick={() => setExceptionFilter('inactive')}
                           className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-all ${
                             exceptionFilter === 'inactive'
-                              ? 'bg-primary text-white shadow-xs'
+                              ? 'bg-primary text-primary-content shadow-xs'
                               : 'bg-surface text-on-surface-variant hover:bg-surface-container hover:text-on-surface border border-outline-variant/20'
                           }`}
                         >
@@ -1112,7 +1125,8 @@ export default function GeneratedDashboardPage() {
                           placeholder="Filter by Meter ID…"
                           value={exceptionSearch}
                           onChange={(e) => setExceptionSearch(e.target.value)}
-                          className="w-full rounded-md border border-outline-variant/40 bg-surface pl-8 pr-3 py-1.5 text-xs text-on-surface placeholder:text-on-surface-variant/60 focus:border-primary focus:outline-none"
+                          className="w-full rounded-md border border-outline-variant/40 bg-surface pl-8 pr-3 py-1.5 text-xs text-on-surface placeholder:text-on-surface-variant/60 focus:border-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                          aria-label="Filter by meter ID"
                         />
                       </div>
                     </div>
@@ -1234,6 +1248,7 @@ export default function GeneratedDashboardPage() {
                         key={visual.id}
                         visual={visual}
                         result={results[visual.id]}
+                        fields={currentSheetData?.fields || []}
                         loading={visualLoading[visual.id] ?? false}
                         readOnly={true}
                         onCustomize={() =>
@@ -1253,6 +1268,7 @@ export default function GeneratedDashboardPage() {
                           <VisualizationCard
                             visual={visual}
                             result={results[visual.id]}
+                            fields={currentSheetData?.fields || []}
                             loading={visualLoading[visual.id] ?? false}
                             readOnly={true}
                             onCustomize={() =>
@@ -1271,6 +1287,7 @@ export default function GeneratedDashboardPage() {
                         key={visual.id}
                         visual={visual}
                         result={results[visual.id]}
+                        fields={currentSheetData?.fields || []}
                         loading={visualLoading[visual.id] ?? false}
                         readOnly={true}
                         onCustomize={() =>
@@ -1287,6 +1304,7 @@ export default function GeneratedDashboardPage() {
                         key={visual.id}
                         visual={visual}
                         result={results[visual.id]}
+                        fields={currentSheetData?.fields || []}
                         loading={visualLoading[visual.id] ?? false}
                         readOnly={true}
                         onCustomize={() =>
@@ -1405,6 +1423,11 @@ export default function GeneratedDashboardPage() {
           </div>
         </Modal>
       )}
+
+      <MultiSourceReportWizard
+        open={multiSourceWizardOpen}
+        onClose={() => setMultiSourceWizardOpen(false)}
+      />
     </div>
   );
 }

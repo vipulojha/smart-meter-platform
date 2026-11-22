@@ -22,6 +22,25 @@ export function createReportRateLimiter(rateLimits) {
   return createLimiter(rateLimits.report, 'Too many report requests. Please try again later.', keyByUserOrIp);
 }
 
+// Fallback for app configs built before the history limit existed (tests, older env files).
+const DEFAULT_REPORT_HISTORY_LIMIT = { windowMs: 15 * 60 * 1000, max: 300 };
+
+export function createReportHistoryRateLimiter(rateLimits) {
+  return createLimiter(
+    rateLimits.reportHistory || DEFAULT_REPORT_HISTORY_LIMIT,
+    'Too many report history requests. Please try again later.',
+    keyByUserOrIp,
+  );
+}
+
+// Each grant attempt reveals whether an email belongs to an active account, so
+// attempts are throttled per user to keep that lookup from being used to enumerate accounts.
+const DEFAULT_GRANT_LIMIT = { windowMs: 15 * 60 * 1000, max: 20 };
+
+export function createGrantRateLimiter(rateLimits) {
+  return createLimiter(rateLimits.grant || DEFAULT_GRANT_LIMIT, 'Too many sharing requests. Please try again later.', keyByUserOrIp);
+}
+
 export function createRecommendationRateLimiter(rateLimits) {
   return createLimiter(rateLimits.recommendation, 'Too many recommendation requests. Please try again later.', keyByUserOrIp);
 }

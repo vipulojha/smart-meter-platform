@@ -1,14 +1,14 @@
 import { createElement } from 'react';
 
 const variantClasses = {
-  primary: 'bg-primary text-white border border-primary hover:bg-[#003ea8] shadow-xs',
-  accent: 'bg-primary-container text-white border border-primary-container hover:bg-primary shadow-xs',
+  primary: 'bg-primary text-primary-content border border-primary hover:brightness-90 shadow-xs',
+  accent: 'bg-primary-container text-on-primary-container border border-primary-container hover:bg-primary shadow-xs',
   secondary: 'bg-surface-container-low text-on-surface border border-outline-variant/40 hover:bg-surface-container',
   dark: 'border-neutral bg-neutral text-neutral-content hover:bg-neutral/90',
   light: 'border-outline-variant/40 bg-surface-container-lowest text-on-surface hover:bg-surface-container-low',
   outline: 'border border-outline-variant/40 bg-surface-container-lowest text-on-surface hover:bg-surface-container-low',
   ghost: 'border-transparent bg-transparent text-on-surface-variant hover:bg-surface-container-low hover:text-on-surface',
-  danger: 'bg-error text-white border border-error hover:bg-[#93000a] shadow-xs',
+  danger: 'bg-error text-error-content border border-error hover:brightness-90 shadow-xs',
 };
 
 const sizeClasses = {

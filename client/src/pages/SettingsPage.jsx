@@ -16,7 +16,7 @@ const preferenceFields = [
   {
     key: 'qualityAlerts',
     label: 'Quality alerts',
-    description: 'Notify when parsing, validation, or quality issues appear.',
+    description: 'Notify when a file cannot be read or data needs attention.',
   },
   {
     key: 'reportStatus',
@@ -25,8 +25,8 @@ const preferenceFields = [
   },
   {
     key: 'schemaChanges',
-    label: 'Schema changes',
-    description: 'Notify when schema changes are detected.',
+    label: 'Column changes',
+    description: 'Notify when a dataset’s columns change.',
   },
   {
     key: 'system',
@@ -99,7 +99,7 @@ export default function SettingsPage() {
 
   return (
     <Section className="space-y-6">
-      <PageHeader title="Settings" subtitle="Configure notification preferences for your workspace." />
+      <PageHeader title="Settings" subtitle="Choose which updates you want to receive." />
 
       {errorMessage ? (
         <div className="alert alert-error">
@@ -116,7 +116,7 @@ export default function SettingsPage() {
       <Card>
         <CardHeader>
           <h3 className="text-lg font-semibold">Notification preferences</h3>
-          <p className="text-sm text-base-content/60">Choose which in-app notifications appear in your workspace.</p>
+          <p className="text-sm text-base-content/60">Choose which updates appear in the app.</p>
         </CardHeader>
         <CardBody className="space-y-4">
           {loading ? (

@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { getApiErrorMessage } from '../services/apiClient';
 import { fetchUploads } from '../services/uploadService';
 import { fetchDatasetProfile } from '../services/datasetService';
@@ -40,11 +40,18 @@ function statusBadgeVariant(status) {
   return 'neutral';
 }
 
+function datasetStatusLabel(status) {
+  if (status === 'UPLOADED') return 'Uploaded';
+  if (status === 'FAILED') return 'Needs attention';
+  return 'Ready';
+}
+
 function workspaceSheetQuery(sheetName) {
   return sheetName ? `&sheet=${encodeURIComponent(sheetName)}` : '';
 }
 
 export default function DashboardPage() {
+  const navigate = useNavigate();
   const [uploads, setUploads] = useState([]);
   const [loading, setLoading] = useState(true);
   const [profileLoading, setProfileLoading] = useState(false);
@@ -54,6 +61,7 @@ export default function DashboardPage() {
   const [errorMessage, setErrorMessage] = useState('');
   const [insightVisuals, setInsightVisuals] = useState([]);
   const [insightResults, setInsightResults] = useState({});
+  const [insightFields, setInsightFields] = useState([]);
   const [insightsLoading, setInsightsLoading] = useState(false);
 
   useEffect(() => {
@@ -70,7 +78,7 @@ export default function DashboardPage() {
         }
       } catch (error) {
         if (active) {
-          setErrorMessage(getApiErrorMessage(error, 'Unable to load dataset uploads.'));
+          setErrorMessage(getApiErrorMessage(error, 'We couldn’t load your datasets. Refresh the page and try again.'));
         }
       } finally {
         if (active) {
@@ -126,14 +134,17 @@ export default function DashboardPage() {
     if (!uploads.length) {
       setInsightVisuals([]);
       setInsightResults({});
+      setInsightFields([]);
       return undefined;
     }
     setInsightsLoading(true);
     (async () => {
       try {
         const uploadId = uploads[0].id;
-        await fetchAnalyticsMetadata(uploadId);
+        const metadata = await fetchAnalyticsMetadata(uploadId);
         const workspace = await fetchAnalyticsWorkspace(uploadId);
+        const selectedSheet = metadata?.sheets?.find((sheet) => sheet.sheetName === workspace.sheetName) ||
+          metadata?.sheets?.find((sheet) => sheet.sheetName === metadata.defaultSheet);
         const selected = workspace.visuals.filter((visual) => visual.type !== 'table').slice(0, 3);
         const results = await Promise.all(
           selected.map(async (visual) => [visual.id, await runAnalyticsQuery(uploadId, visual)])
@@ -141,11 +152,13 @@ export default function DashboardPage() {
         if (active) {
           setInsightVisuals(selected);
           setInsightResults(Object.fromEntries(results));
+          setInsightFields(selectedSheet?.fields || []);
         }
       } catch {
         if (active) {
           setInsightVisuals([]);
           setInsightResults({});
+          setInsightFields([]);
         }
       } finally {
         if (active) setInsightsLoading(false);
@@ -262,6 +275,7 @@ export default function DashboardPage() {
                     key={visual.id}
                     visual={visual}
                     result={insightResults[visual.id]}
+                    fields={insightFields}
                     readOnly
                   />
                 ))}
@@ -277,8 +291,8 @@ export default function DashboardPage() {
         <Card className="min-w-0">
           <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <h3 className="text-sm font-bold text-on-surface">Recent uploads</h3>
-              <p className="text-xs text-on-surface-variant">Cataloged datasets available to this workspace.</p>
+              <h2 className="text-sm font-bold text-on-surface">Recent uploads</h2>
+              <p className="text-xs text-on-surface-variant">Your uploaded datasets, ready to review and analyze.</p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <label className="sr-only" htmlFor="dashboard-search">
@@ -312,7 +326,7 @@ export default function DashboardPage() {
                 columns={[
                   {
                     key: 'name',
-                    header: 'Filename',
+                    header: 'File name',
                     accessor: (row) => (
                       <span className="font-medium truncate max-w-44 block text-on-surface" title={row.originalName}>
                         {row.originalName}
@@ -322,7 +336,7 @@ export default function DashboardPage() {
                   {
                     key: 'status',
                     header: 'Status',
-                    accessor: (row) => <Badge variant={statusBadgeVariant(row.status)}>{row.status}</Badge>,
+                    accessor: (row) => <Badge variant={statusBadgeVariant(row.status)}>{datasetStatusLabel(row.status)}</Badge>,
                   },
                   {
                     key: 'version',
@@ -351,10 +365,10 @@ export default function DashboardPage() {
                           Preview
                         </Button>
                         <Button as={Link} to={`/upload/${row.id}/schema`} variant="ghost" size="sm">
-                          Schema
+                          Columns
                         </Button>
                         <Button as={Link} to={`/upload/${row.id}/profile`} variant="ghost" size="sm">
-                          Profile
+                          Data quality
                         </Button>
                       </div>
                     ),
@@ -370,7 +384,7 @@ export default function DashboardPage() {
                   (uploads.length ? 'Adjust search or status filters.' : 'Upload your first CSV or Excel file to begin.')
                 }
                 actionLabel="Upload dataset"
-                onAction={() => window.location.assign('/upload')}
+                onAction={() => navigate('/upload')}
               />
             )}
           </CardBody>
@@ -380,14 +394,14 @@ export default function DashboardPage() {
         <Card className="min-w-0">
           <CardHeader>
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold text-on-surface">Latest dataset insight</h3>
+              <h2 className="text-sm font-bold text-on-surface">Latest dataset insight</h2>
               {latestProfile?.status ? (
                 <Badge variant={latestProfile.status === 'PARSED' ? 'success' : 'warning'}>
                   {latestProfile.status}
                 </Badge>
               ) : null}
             </div>
-            <p className="text-xs text-on-surface-variant">Automated profiling & quality summary.</p>
+            <p className="text-xs text-on-surface-variant">A quick summary of the dataset and its data quality.</p>
           </CardHeader>
           <CardBody className="p-4 space-y-4">
             {profileLoading ? (
@@ -448,7 +462,7 @@ export default function DashboardPage() {
                     <span>{latestProfile.profile?.dataset?.fileSize != null ? formatBytes(latestProfile.profile.dataset.fileSize) : '—'}</span>
                   </div>
                   <div className="flex justify-between">
-                    <span className="text-outline">Parser:</span>
+                    <span className="text-outline">File format:</span>
                     <span>{latestProfile.parserType}</span>
                   </div>
                   <div className="flex justify-between">
@@ -456,17 +470,17 @@ export default function DashboardPage() {
                     <span>{latestProfile.uploadedAt ? formatDate(latestProfile.uploadedAt) : '—'}</span>
                   </div>
                   <div className="flex justify-between">
-                    <span className="text-outline">Outliers:</span>
+                  <span className="text-outline">Unusual values:</span>
                     <span>{formatNumber((latestProfile.profile?.columns || []).reduce((sum, col) => sum + (col.profile?.outlierCount || 0), 0))}</span>
                   </div>
                 </div>
 
                 <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
                   <Button as={Link} to={`/upload/${latestProfile.uploadId}/profile`} variant="outline" size="sm">
-                    View Profile
+                    View data quality
                   </Button>
                   <Button as={Link} to={`/upload/${latestProfile.uploadId}/schema`} variant="outline" size="sm">
-                    View Schema
+                    View columns
                   </Button>
                 </div>
               </div>
@@ -475,7 +489,7 @@ export default function DashboardPage() {
                 title="No dataset insights"
                 description="Upload a dataset and profile it to see insights here."
                 actionLabel="Upload dataset"
-                onAction={() => window.location.assign('/upload')}
+                onAction={() => navigate('/upload')}
               />
             )}
           </CardBody>

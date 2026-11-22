@@ -14,6 +14,7 @@ import UploadEmptyState from '../../components/upload/UploadEmptyState';
 import PageHeader from '../../components/ui/PageHeader';
 import Input from '../../components/ui/Input';
 import Select from '../../components/ui/Select';
+import { PERMISSIONS, can } from '../../services/permissions';
 
 export default function UploadPageView({
   selectedFile,
@@ -31,6 +32,7 @@ export default function UploadPageView({
   loading,
   lastUploaded,
 }) {
+  const canUploadDatasets = can(PERMISSIONS.DATASETS_CREATE);
   const [searchTerm, setSearchTerm] = useState('');
   const [formatFilter, setFormatFilter] = useState('');
   const [sortOrder, setSortOrder] = useState('newest');
@@ -52,7 +54,7 @@ export default function UploadPageView({
     <Section className="space-y-6">
       <PageHeader
         title="Datasets"
-        subtitle="Ingest, inspect, and maintain persistent smart meter telemetry analytical workspaces."
+        subtitle="Upload, review, and analyze your datasets."
         actions={
           <Button as={Link} to="/upload/compare" variant="outline" size="sm">
             Compare datasets
@@ -64,12 +66,13 @@ export default function UploadPageView({
         {/* Left: Ingestion & History */}
         <div className="min-w-0 space-y-6">
           {/* Upload Card */}
+          {canUploadDatasets ? (
           <Card>
             <CardHeader>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h3 className="text-base font-semibold text-base-content">Upload dataset</h3>
-                  <p className="text-xs text-base-content/60">Choose a supported file for validation, parsing, and automated profiling.</p>
+                  <p className="text-xs text-base-content/60">Choose a CSV or Excel file to review its columns and data quality.</p>
                 </div>
                 <Badge variant="info">CSV / XLSX</Badge>
               </div>
@@ -101,10 +104,10 @@ export default function UploadPageView({
                       Preview data
                     </Button>
                     <Button as={Link} to={`/upload/${lastUploaded.id}/schema`} variant="outline" size="sm">
-                      View schema
+                      View columns
                     </Button>
                     <Button as={Link} to={`/upload/${lastUploaded.id}/profile`} variant="outline" size="sm">
-                      Open profile
+                      Data quality
                     </Button>
                     <Button as={Link} to={analyticsLink(lastUploaded)} variant="outline" size="sm">
                       Go to analytics
@@ -115,10 +118,19 @@ export default function UploadPageView({
             </CardBody>
             <CardFooter>
               <span className="text-xs text-base-content/50">
-                Maximum size: 25 MB. Server-side validation inspects extension, content signature, and workbook structure.
+                Maximum file size: 25 MB. We check that the file is supported and can be read.
               </span>
             </CardFooter>
           </Card>
+          ) : (
+            <Card>
+              <CardBody>
+                <p className="text-sm text-base-content/70" role="note">
+                  Your role has read-only access. You can review datasets you own or that others have shared with you, but you cannot upload new ones.
+                </p>
+              </CardBody>
+            </Card>
+          )}
 
           {/* Dataset Library Table */}
           <Card>
@@ -126,10 +138,10 @@ export default function UploadPageView({
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h3 className="text-base font-semibold text-base-content">Dataset library</h3>
-                  <p className="text-xs text-base-content/60">Persistent catalog of analytical workspaces available to your account.</p>
+                  <p className="text-xs text-base-content/60">Your uploaded datasets, ready to review and analyze.</p>
                 </div>
                 <Badge variant="neutral">
-                  {historyPagination.total.toLocaleString()} cataloged
+                  {historyPagination.total.toLocaleString()} datasets
                 </Badge>
               </div>
             </CardHeader>
@@ -140,7 +152,7 @@ export default function UploadPageView({
                   type="search"
                   value={searchTerm}
                   onChange={(event) => setSearchTerm(event.target.value)}
-                  placeholder="Name or dataset ID"
+                  placeholder="File name"
                 />
                 <Select
                   label="Format"
@@ -178,8 +190,9 @@ export default function UploadPageView({
                               {row.originalName}
                             </p>
                             <p className="font-mono text-[11px] text-outline">
-                              v{row.version} · {row.id.slice(-8)}
+                              Version {row.version}
                             </p>
+                            {row.access === 'shared' ? <Badge variant="info" size="xs">Shared with you</Badge> : null}
                           </div>
                         ),
                       },
@@ -195,12 +208,12 @@ export default function UploadPageView({
                       },
                       {
                         key: 'structure',
-                        header: 'Structure',
+                        header: 'Rows and columns',
                         accessor: (row) => (
                           <div>
                             <p className="font-mono text-xs text-on-surface">{formatCount(row.rowCount)} rows · {formatCount(row.columnCount)} columns</p>
                             <p className="text-[11px] text-outline">
-                              {row.sheetNames?.length ? `${row.sheetNames.length} sheet${row.sheetNames.length === 1 ? '' : 's'}` : 'Sheet data pending'}
+                              {row.parserType === 'csv' ? 'CSV file' : (row.sheetNames?.length ? `${row.sheetNames.length} sheet${row.sheetNames.length === 1 ? '' : 's'}` : 'Sheet data pending')}
                             </p>
                           </div>
                         ),
@@ -219,9 +232,9 @@ export default function UploadPageView({
                         header: 'Status',
                         accessor: (row) => (
                           <div>
-                            <p className="text-xs font-semibold text-on-surface">{row.parseStatus === 'NOT_PARSED' ? row.status : row.parseStatus}</p>
+                            <p className="text-xs font-semibold text-on-surface">{datasetStatusLabel(row.parseStatus === 'NOT_PARSED' ? row.status : row.parseStatus)}</p>
                             <p className="text-[11px] text-outline">
-                              {row.savedWorkspaceCount ? `${row.savedWorkspaceCount} saved workspace${row.savedWorkspaceCount === 1 ? '' : 's'}` : 'No saved analysis'}
+                              {row.savedWorkspaceCount ? `${row.savedWorkspaceCount} saved dashboard${row.savedWorkspaceCount === 1 ? '' : 's'}` : 'No dashboard yet'}
                             </p>
                           </div>
                         ),
@@ -257,12 +270,12 @@ export default function UploadPageView({
                             ) : null}
                             {row.capabilities?.schema ? (
                               <Button as={Link} to={`/upload/${row.id}/schema`} variant="ghost" size="sm">
-                                Schema
+                                Columns
                               </Button>
                             ) : null}
                             {row.capabilities?.profile ? (
                               <Button as={Link} to={`/upload/${row.id}/profile`} variant="ghost" size="sm">
-                                Profile
+                                Data quality
                               </Button>
                             ) : null}
                             {row.capabilities?.reports ? (
@@ -304,7 +317,7 @@ export default function UploadPageView({
                   </div>
                 </>
               ) : (
-                <UploadEmptyState onBrowse={onBrowse} loading={historyLoading} />
+                <UploadEmptyState onBrowse={canUploadDatasets ? onBrowse : null} loading={historyLoading} />
               )}
             </CardBody>
           </Card>
@@ -315,7 +328,7 @@ export default function UploadPageView({
           <Card>
             <CardHeader>
               <h3 className="text-base font-semibold text-base-content">Current upload</h3>
-              <p className="text-xs text-base-content/60">Live staging pipeline status.</p>
+              <p className="text-xs text-base-content/60">The status of your current file.</p>
             </CardHeader>
             <CardBody className="space-y-3">
               <div className="rounded-lg border border-base-300 bg-base-200/40 p-3">
@@ -326,19 +339,19 @@ export default function UploadPageView({
               </div>
               <div className="rounded-lg border border-base-300 bg-base-200/40 p-3">
                 <span className="text-[10px] font-semibold uppercase tracking-wider text-base-content/50">Upload status</span>
-                <p className="mt-0.5 font-medium text-xs capitalize text-base-content">{status}</p>
+                <p className="mt-0.5 font-medium text-xs text-base-content">{uploadStatusLabel(status)}</p>
               </div>
               <div className="rounded-lg border border-base-300 bg-base-200/40 p-3">
                 <span className="text-[10px] font-semibold uppercase tracking-wider text-base-content/50">Progress</span>
-                <p className="mt-0.5 font-mono text-sm font-semibold text-primary">{Math.round(progress)}%</p>
+                <p className="mt-0.5 font-mono text-sm font-semibold text-primary">{Math.round(Math.min(100, Math.max(0, Number(progress) || 0)))}%</p>
               </div>
             </CardBody>
           </Card>
 
           <Card>
             <CardHeader>
-              <h3 className="text-base font-semibold text-base-content">Technical specifications</h3>
-              <p className="text-xs text-base-content/60">Ingestion requirements and verification rules.</p>
+              <h3 className="text-base font-semibold text-base-content">File requirements</h3>
+              <p className="text-xs text-base-content/60">Supported file types and size.</p>
             </CardHeader>
             <CardBody className="space-y-2.5 font-mono text-[11px] text-base-content/70">
               <div className="flex justify-between border-b border-base-300/60 pb-1.5">
@@ -349,16 +362,8 @@ export default function UploadPageView({
                 <span className="text-base-content/50">Maximum file size:</span>
                 <span className="font-semibold text-base-content">25 MB</span>
               </div>
-              <div className="flex justify-between border-b border-base-300/60 pb-1.5">
-                <span className="text-base-content/50">Cadence:</span>
-                <span>Diurnal (15-min)</span>
-              </div>
-              <div className="flex justify-between border-b border-base-300/60 pb-1.5">
-                <span className="text-base-content/50">Sampling:</span>
-                <span>Bounded (max 25 rows)</span>
-              </div>
               <p className="text-xs text-base-content/50 pt-1 font-sans">
-                Parsed datasets are stored in MongoDB with bounded metadata, preserving column schemas, IQR outliers, and sheet separation.
+                Each sheet stays separate. We summarize its columns and data quality without combining it with other sheets.
               </p>
             </CardBody>
           </Card>
@@ -384,4 +389,27 @@ function formatDateTime(value) {
 
 function formatCount(value) {
   return value == null ? '—' : Number(value).toLocaleString();
+}
+
+function uploadStatusLabel(status) {
+  const labels = {
+    idle: 'No file selected',
+    ready: 'Ready to upload',
+    uploading: 'Uploading',
+    success: 'Upload complete',
+    error: 'Needs attention',
+  };
+  return labels[status] || 'Status unavailable';
+}
+
+function datasetStatusLabel(status) {
+  const labels = {
+    PARSED: 'Ready',
+    SUCCESS: 'Ready',
+    UPLOADED: 'Uploaded',
+    FAILED: 'Needs attention',
+    FAILURE: 'Needs attention',
+    NOT_PARSED: 'Not checked',
+  };
+  return labels[status] || 'Status unavailable';
 }

@@ -6,6 +6,8 @@ import {
   REPORT_TYPES,
   fetchReportData,
   downloadReport,
+  fetchGeneratedReports,
+  downloadGeneratedReport,
 } from "../services/reportService";
 import Section from "../components/ui/Section";
 import Card, { CardBody, CardHeader } from "../components/ui/Card";
@@ -15,6 +17,8 @@ import Button from "../components/ui/Button";
 import Badge from "../components/ui/Badge";
 import DataTable from "../components/ui/DataTable";
 import EmptyState from "../components/ui/EmptyState";
+import ReportWizard from "../components/reports/ReportWizard";
+import MultiSourceReportWizard from "../components/reports/MultiSourceReportWizard";
 
 function formatDateTime(value) {
   if (!value) {
@@ -38,14 +42,22 @@ function formatBytes(bytes) {
   return `${bytes} B`;
 }
 
-function statusVariant(status) {
-  if (status === "PARSED" || status === "UPLOADED") {
+function statusVariant(status) {  if (status === "PARSED" || status === "UPLOADED") {
     return "success";
   }
   if (status === "FAILED") {
     return "error";
   }
   return "warning";
+}
+
+function reportHistoryTypeLabel(reportType) {
+  if (reportType === "reconciliation") return "Reconciliation";
+  if (reportType === "multi-source") return "Multi-source";
+  if (reportType === "schema-comparison") return "Column comparison";
+  if (reportType === "profile") return "Dataset summary";
+  if (reportType === "analytics") return "Dataset insights";
+  return reportType ? String(reportType) : "Report";
 }
 
 export default function ReportsPage() {
@@ -63,6 +75,12 @@ export default function ReportsPage() {
   const [dashboardDownloadingFormat, setDashboardDownloadingFormat] = useState("");
   const [errorMessage, setErrorMessage] = useState("");
   const [successMessage, setSuccessMessage] = useState("");
+  const [reconciliationWizardOpen, setReconciliationWizardOpen] = useState(false);
+  const [multiSourceWizardOpen, setMultiSourceWizardOpen] = useState(false);
+  const [history, setHistory] = useState([]);
+  const [historyLoading, setHistoryLoading] = useState(true);
+  const [historyError, setHistoryError] = useState("");
+  const [historyDownloadingId, setHistoryDownloadingId] = useState("");
 
   useEffect(() => {
     let active = true;
@@ -80,7 +98,7 @@ export default function ReportsPage() {
       } catch (error) {
         if (active) {
           setErrorMessage(
-            getApiErrorMessage(error, "Unable to load datasets for reporting."),
+            getApiErrorMessage(error, "We couldn’t load your datasets. Refresh the page and try again."),
           );
         }
       } finally {
@@ -96,6 +114,39 @@ export default function ReportsPage() {
       active = false;
     };
   }, []);
+
+  const loadHistory = async () => {
+    setHistoryLoading(true);
+    setHistoryError("");
+    try {
+      const rows = await fetchGeneratedReports();
+      setHistory(rows || []);
+    } catch (error) {
+      setHistoryError(
+        getApiErrorMessage(error, "We couldn’t load your report history. Refresh the page and try again."),
+      );
+    } finally {
+      setHistoryLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadHistory();
+  }, []);
+
+  const handleHistoryDownload = async (reportId) => {
+    setHistoryDownloadingId(reportId);
+    setErrorMessage("");
+    setSuccessMessage("");
+    try {
+      const filename = await downloadGeneratedReport(reportId);
+      setSuccessMessage(`Report downloaded as ${filename}.`);
+    } catch (error) {
+      setErrorMessage(getApiErrorMessage(error, "We couldn’t download this report. Try again."));
+    } finally {
+      setHistoryDownloadingId("");
+    }
+  };
 
   const reportTypeOptions = useMemo(
     () =>
@@ -218,17 +269,38 @@ export default function ReportsPage() {
       return "The selected dataset could not be found.";
     }
     if (error?.response?.status === 400) {
-      return getApiErrorMessage(error, "The report request is invalid.");
+      return getApiErrorMessage(error, "Check the selected data and report options, then try again.");
     }
-    return getApiErrorMessage(error, "Unable to complete the report request.");
+    return getApiErrorMessage(error, "We couldn’t complete the report. Try again.");
   }
 
   return (
     <Section className="space-y-6">
       <PageHeader
         title="Reports & export"
-        subtitle="Generate a report from available dataset insights, then export it as PDF, CSV, or XLSX."
+        subtitle="Generate one report from available dataset insights, then export it as PDF, CSV, or XLSX."
+        actions={
+          <div className="flex flex-wrap gap-2">
+            <Button
+              variant="primary"
+              onClick={() => setMultiSourceWizardOpen(true)}
+              aria-describedby="multi-dataset-report-description"
+            >
+              <span className="material-symbols-outlined text-[16px] mr-1" aria-hidden="true">library_books</span>
+              Create Multi-Dataset Report
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() => setReconciliationWizardOpen(true)}
+            >
+              <span className="material-symbols-outlined text-[16px] mr-1" aria-hidden="true">compare_arrows</span>
+              Check installed vs. observed meters
+            </Button>
+          </div>
+        }
       />
+
+      <p id="multi-dataset-report-description" className="-mt-2 text-xs text-on-surface-variant">Upload or select multiple datasets to generate one consolidated analytical report.</p>
 
       {errorMessage && !generating ? (
         <div className="flex items-center gap-3 rounded-xl border border-rose-200 bg-rose-50/80 p-4 text-xs text-rose-800 dark:border-rose-900/50 dark:bg-rose-950/30 dark:text-rose-300" role="alert">
@@ -251,7 +323,7 @@ export default function ReportsPage() {
             <h2 className="text-xs font-bold uppercase tracking-wider text-on-surface">Export Dashboard</h2>
           </div>
           <p className="mt-0.5 text-xs text-on-surface-variant">
-            Export saved visualizations and their bounded analytical data. Use reports below for profile, quality, schema, and narrative documents.
+            Export saved charts and data. Choose a dataset summary, compare columns, or create a report from multiple data sources.
           </p>
         </CardHeader>
         <CardBody className="flex flex-col gap-3 sm:flex-row sm:items-end">
@@ -280,7 +352,7 @@ export default function ReportsPage() {
         <CardHeader>
           <div className="flex items-center gap-2">
             <span className="material-symbols-outlined text-primary text-lg" aria-hidden="true">tune</span>
-            <h3 className="text-xs font-bold uppercase tracking-wider text-on-surface">Analytical Reports</h3>
+            <h3 className="text-xs font-bold uppercase tracking-wider text-on-surface">Reports for one dataset</h3>
           </div>
           <p className="mt-0.5 text-xs text-on-surface-variant">
             Choose a dataset and report type to begin.
@@ -300,7 +372,7 @@ export default function ReportsPage() {
               title="No datasets available"
               description="Upload a dataset first, then return here to generate reports."
               actionLabel="Go to Upload"
-              onAction={() => window.location.assign("/upload")}
+              onAction={() => navigate("/upload")}
             />
           ) : (
             <div className="grid gap-4 lg:grid-cols-2">
@@ -390,7 +462,7 @@ export default function ReportsPage() {
                   </p>
                   {requiresSecondDataset ? (
                     <p className="text-xs text-on-surface-variant">
-                      This report compares the schemas of two selected datasets.
+                      This report shows how the columns in two selected datasets differ.
                     </p>
                   ) : null}
                 </div>
@@ -466,6 +538,86 @@ export default function ReportsPage() {
           </CardBody>
         </Card>
       ) : null}
+
+      <Card>
+        <CardHeader>
+          <div className="flex items-center gap-2">
+            <span className="material-symbols-outlined text-primary text-lg" aria-hidden="true">history</span>
+            <h3 className="text-xs font-bold uppercase tracking-wider text-on-surface">Generated Reports</h3>
+          </div>
+          <p className="mt-0.5 text-xs text-on-surface-variant">
+            Reports you have downloaded. Each entry keeps the file created at that time so you can download it again.
+          </p>
+        </CardHeader>
+        <CardBody>
+          {historyLoading ? (
+            <div className="space-y-2" aria-label="Loading generated reports">
+              <div className="h-14 animate-pulse rounded-lg bg-surface-container-low border border-outline-variant/30" />
+              <div className="h-14 animate-pulse rounded-lg bg-surface-container-low border border-outline-variant/30" />
+            </div>
+          ) : historyError ? (
+            <div className="rounded-lg border border-rose-200 bg-rose-50/80 p-4 text-xs text-rose-800" role="alert">
+              <p>{historyError}</p>
+              <Button variant="outline" size="sm" className="mt-2" onClick={loadHistory}>
+                Retry
+              </Button>
+            </div>
+          ) : history.length === 0 ? (
+            <EmptyState
+              title="No generated reports yet"
+              description="Create a report above and download it as PDF, XLSX, or CSV. It will appear here so you can download it again."
+            />
+          ) : (
+            <ul className="divide-y divide-outline-variant/20">
+              {history.map((entry) => (
+                <li key={entry.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-semibold text-on-surface">{entry.title}</span>
+                      <Badge variant="info">{String(entry.format || "").toUpperCase()}</Badge>
+                      <Badge variant={entry.status === "ready" ? "success" : "error"}>
+                        {entry.status === "ready" ? "Ready" : "Failed"}
+                      </Badge>
+                      <span className="text-[11px] text-on-surface-variant">{reportHistoryTypeLabel(entry.reportType)}</span>
+                    </div>
+                    <p className="mt-1 text-[11px] text-on-surface-variant">
+                      {formatDateTime(entry.generatedAt || entry.createdAt)}
+                      {entry.sources?.length
+                        ? ` · ${entry.sources.map((source) => source.label).join(", ")}`
+                        : ""}
+                      {entry.telemetryPeriod?.from || entry.telemetryPeriod?.to
+                        ? ` · period ${entry.telemetryPeriod.from || "…"} → ${entry.telemetryPeriod.to || "…"}`
+                        : ""}
+                    </p>
+                  </div>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    aria-label={`Download ${entry.title} (${String(entry.format || "").toUpperCase()})`}
+                    disabled={entry.status !== "ready" || Boolean(historyDownloadingId)}
+                    loading={historyDownloadingId === entry.id}
+                    onClick={() => handleHistoryDownload(entry.id)}
+                  >
+                    <span className="material-symbols-outlined text-[16px] mr-1" aria-hidden="true">download</span>
+                    Download
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </CardBody>
+      </Card>
+
+      <ReportWizard
+        open={reconciliationWizardOpen}
+        onClose={() => setReconciliationWizardOpen(false)}
+        onHistoryUpdated={loadHistory}
+      />
+      <MultiSourceReportWizard
+        open={multiSourceWizardOpen}
+        onClose={() => setMultiSourceWizardOpen(false)}
+        onHistoryUpdated={loadHistory}
+      />
     </Section>
   );
 }
@@ -536,17 +688,17 @@ function DatasetSummary({ dataset }) {
   return (
     <div className="space-y-2 rounded-xl border border-outline-variant/30 bg-surface-container-low/40 p-4 text-xs font-mono text-on-surface">
       <div className="flex items-center justify-between font-sans pb-1 border-b border-outline-variant/20">
-        <span className="font-semibold text-on-surface">Dataset Reference</span>
+        <span className="font-semibold text-on-surface">Dataset</span>
         <Badge variant={statusVariant(dataset.status)}>
-          {dataset.status}
+          {dataset.status === "PARSED" ? "Ready" : dataset.status === "UPLOADED" ? "Uploaded" : dataset.status === "FAILED" ? "Needs attention" : "Status unavailable"}
         </Badge>
       </div>
       <p><span className="text-on-surface-variant font-sans">File:</span> {dataset.originalName}</p>
       <p>
-        <span className="text-on-surface-variant font-sans">Parser:</span> {dataset.parserType} {dataset.parserVersion || ""}
+        <span className="text-on-surface-variant font-sans">File format:</span> {dataset.parserType}
       </p>
       <p><span className="text-on-surface-variant font-sans">Uploaded:</span> {formatDateTime(dataset.uploadedAt)}</p>
-      <p><span className="text-on-surface-variant font-sans">Parsed:</span> {formatDateTime(dataset.parsedAt)}</p>
+      <p><span className="text-on-surface-variant font-sans">Ready:</span> {formatDateTime(dataset.parsedAt)}</p>
     </div>
   );
 }
@@ -605,7 +757,7 @@ function ProfileReportPreview({ report, dataset }) {
         />
       </div>
       <div className="space-y-3">
-        <h4 className="font-semibold">Profile Statistics</h4>
+        <h4 className="font-semibold">Column statistics</h4>
         <SummaryGrid
           items={[
             {
@@ -616,7 +768,7 @@ function ProfileReportPreview({ report, dataset }) {
               label: "Completeness",
               value: `${summary.completenessPercentage}%`,
             },
-            { label: "Validity", value: `${summary.validityPercentage}%` },
+            { label: "Checks passed", value: `${summary.validityPercentage}%` },
             {
               label: "Missing values",
               value: formatNumber(summary.missingValues),
@@ -627,7 +779,7 @@ function ProfileReportPreview({ report, dataset }) {
             },
             { label: "Empty rows", value: formatNumber(summary.emptyRows) },
             {
-              label: "Inconsistent types",
+              label: "Rows with different kinds of values",
               value: formatNumber(summary.inconsistentTypes),
             },
             { label: "Column count", value: formatNumber(report.columnCount) },
@@ -642,7 +794,7 @@ function ProfileReportPreview({ report, dataset }) {
             { key: "inferredType", header: "Type", accessor: "inferredType" },
             {
               key: "nullable",
-              header: "Nullable",
+              header: "Can have missing values",
               accessor: (row) => (row.nullable ? "Yes" : "No"),
             },
             {
@@ -678,7 +830,7 @@ function QualityReportPreview({ report, dataset }) {
               label: "Completeness",
               value: `${quality.completenessPercentage}%`,
             },
-            { label: "Validity", value: `${quality.validityPercentage}%` },
+            { label: "Checks passed", value: `${quality.validityPercentage}%` },
             {
               label: "Missing values",
               value: formatNumber(quality.missingValues),
@@ -693,7 +845,7 @@ function QualityReportPreview({ report, dataset }) {
               value: formatNumber(quality.inconsistentTypes),
             },
             {
-              label: "Validation issues",
+              label: "Issues to review",
               value: formatNumber(report.issueCount),
             },
           ]}
@@ -701,7 +853,7 @@ function QualityReportPreview({ report, dataset }) {
       </div>
       <div className="grid gap-4 xl:grid-cols-2">
         <div className="space-y-3">
-          <h4 className="font-semibold">Missing-Value Summary</h4>
+          <h4 className="font-semibold">Missing values by column</h4>
           <DataTable
             columns={[
               { key: "columnName", header: "Column", accessor: "columnName" },
@@ -722,7 +874,7 @@ function QualityReportPreview({ report, dataset }) {
           />
         </div>
         <div className="space-y-3">
-          <h4 className="font-semibold">Duplicate Summary</h4>
+          <h4 className="font-semibold">Repeated values by column</h4>
           <DataTable
             columns={[
               { key: "columnName", header: "Column", accessor: "columnName" },
@@ -770,7 +922,7 @@ function SchemaComparisonReportPreview({ report }) {
       </div>
 
       <div className="space-y-3">
-        <h4 className="font-semibold text-on-surface">Schema Changes</h4>
+        <h4 className="font-semibold text-on-surface">Column changes</h4>
         <SummaryGrid
           items={[
             {
@@ -804,7 +956,7 @@ function SchemaComparisonReportPreview({ report }) {
             ]}
             rows={report.addedColumns}
             emptyTitle="No added columns"
-            emptyDescription="The two schemas do not contain additional columns."
+            emptyDescription="Neither dataset has additional columns."
           />
         </div>
         <div className="space-y-3">
@@ -817,7 +969,7 @@ function SchemaComparisonReportPreview({ report }) {
             ]}
             rows={report.removedColumns}
             emptyTitle="No removed columns"
-            emptyDescription="The two schemas do not contain removed columns."
+            emptyDescription="Neither dataset is missing columns from the other."
           />
         </div>
         <div className="space-y-3">
@@ -830,7 +982,7 @@ function SchemaComparisonReportPreview({ report }) {
             ]}
             rows={report.datatypeChanges}
             emptyTitle="No datatype changes"
-            emptyDescription="The selected schemas keep the same data types."
+            emptyDescription="The selected columns have the same value types."
           />
         </div>
         <div className="space-y-3">
@@ -843,7 +995,7 @@ function SchemaComparisonReportPreview({ report }) {
             ]}
             rows={report.reorderedColumns}
             emptyTitle="No reordered columns"
-            emptyDescription="The selected schemas keep the same column order."
+            emptyDescription="The selected datasets use the same column order."
           />
         </div>
       </div>
@@ -858,7 +1010,7 @@ function DashboardReportPreview({ report }) {
     <div className="space-y-6">
       <DatasetSummary dataset={report.dataset} />
       <div className="space-y-3">
-        <h4 className="font-semibold text-on-surface">Dashboard KPIs</h4>
+        <h4 className="font-semibold text-on-surface">Dashboard summary</h4>
         <SummaryGrid
           items={[
             {
@@ -876,16 +1028,16 @@ function DashboardReportPreview({ report }) {
             { label: "Total rows", value: formatNumber(kpis.totalRows) },
             { label: "Total columns", value: formatNumber(kpis.totalColumns) },
             { label: "Total volume", value: kpis.totalVolumeLabel },
-            { label: "Average quality", value: `${kpis.averageQualityScore}%` },
+            { label: "Average quality", value: kpis.averageQualityScore == null ? "-" : `${kpis.averageQualityScore}%` },
             {
               label: "Average completeness",
-              value: `${kpis.averageCompleteness}%`,
+              value: kpis.averageCompleteness == null ? "-" : `${kpis.averageCompleteness}%`,
             },
           ]}
         />
       </div>
       <div className="space-y-3">
-        <h4 className="font-semibold text-on-surface">Recent Dataset KPIs</h4>
+        <h4 className="font-semibold text-on-surface">Recent dataset summary</h4>
         <DataTable
           columns={[
             {
@@ -904,14 +1056,21 @@ function DashboardReportPreview({ report }) {
               accessor: (row) => formatNumber(row.columnCount),
             },
             {
+              key: "status",
+              header: "Status",
+              accessor: (row) =>
+                row.statusReason ? `${row.status} - ${row.statusReason}` : row.status,
+            },
+            {
               key: "overallQualityScore",
               header: "Quality",
-              accessor: (row) => `${row.overallQualityScore}%`,
+              accessor: (row) =>
+                row.overallQualityScore == null ? "-" : `${row.overallQualityScore}%`,
             },
           ]}
           rows={report.recentDatasets}
-          emptyTitle="No dataset KPIs"
-          emptyDescription="No parsed datasets are available for KPI summaries."
+          emptyTitle="No dataset summaries"
+          emptyDescription="Upload a dataset to see its summary here."
         />
       </div>
       <VisualSummaries visuals={report.visuals || []} sheetName={report.sheetName} workspaceModifiedAt={report.workspaceModifiedAt} />

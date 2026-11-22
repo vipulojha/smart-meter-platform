@@ -301,15 +301,15 @@ describe('Cross-User Data Isolation and Server-Side Ownership Enforcement', () =
       const resDatasets = await request(app)
         .get(`/api/datasets/${datasetBId}`)
         .set('Authorization', `Bearer ${tokenA}`);
-      expect(resDatasets.status).toBe(403);
-      expect(resDatasets.body.error.message).toBe('You do not have access to this dataset.');
+      expect(resDatasets.status).toBe(404);
+      expect(resDatasets.body.error.message).toBe('Uploaded dataset not found.');
       expect(JSON.stringify(resDatasets.body)).not.toContain('userb-dataset.xlsx');
 
       const resUpload = await request(app)
         .get(`/api/upload/${datasetBId}`)
         .set('Authorization', `Bearer ${tokenA}`);
-      expect(resUpload.status).toBe(403);
-      expect(resUpload.body.error.message).toBe('You do not have access to this dataset.');
+      expect(resUpload.status).toBe(404);
+      expect(resUpload.body.error.message).toBe('Uploaded dataset not found.');
       expect(JSON.stringify(resUpload.body)).not.toContain('userb-dataset.xlsx');
     });
 
@@ -317,26 +317,26 @@ describe('Cross-User Data Isolation and Server-Side Ownership Enforcement', () =
       const preview = await request(app)
         .get(`/api/datasets/${datasetBId}/preview`)
         .set('Authorization', `Bearer ${tokenA}`);
-      expect(preview.status).toBe(403);
-      expect(preview.body.error.message).toBe('You do not have access to this dataset.');
+      expect(preview.status).toBe(404);
+      expect(preview.body.error.message).toBe('Uploaded dataset not found.');
 
       const schema = await request(app)
         .get(`/api/datasets/${datasetBId}/schema`)
         .set('Authorization', `Bearer ${tokenA}`);
-      expect(schema.status).toBe(403);
-      expect(schema.body.error.message).toBe('You do not have access to this dataset.');
+      expect(schema.status).toBe(404);
+      expect(schema.body.error.message).toBe('Uploaded dataset not found.');
 
       const profile = await request(app)
         .get(`/api/datasets/${datasetBId}/profile`)
         .set('Authorization', `Bearer ${tokenA}`);
-      expect(profile.status).toBe(403);
-      expect(profile.body.error.message).toBe('You do not have access to this dataset.');
+      expect(profile.status).toBe(404);
+      expect(profile.body.error.message).toBe('Uploaded dataset not found.');
 
       const columns = await request(app)
         .get(`/api/datasets/${datasetBId}/columns`)
         .set('Authorization', `Bearer ${tokenA}`);
-      expect(columns.status).toBe(403);
-      expect(columns.body.error.message).toBe('You do not have access to this dataset.');
+      expect(columns.status).toBe(404);
+      expect(columns.body.error.message).toBe('Uploaded dataset not found.');
     });
 
     test('User A cannot compare schema using User B dataset ID (left or right)', async () => {
@@ -344,25 +344,25 @@ describe('Cross-User Data Isolation and Server-Side Ownership Enforcement', () =
         .get('/api/datasets/compare')
         .query({ leftUploadId: datasetAId, rightUploadId: datasetBId })
         .set('Authorization', `Bearer ${tokenA}`);
-      expect(foreignRight.status).toBe(403);
+      expect(foreignRight.status).toBe(404);
 
       const foreignLeft = await request(app)
         .get('/api/datasets/compare')
         .query({ leftUploadId: datasetBId, rightUploadId: datasetAId })
         .set('Authorization', `Bearer ${tokenA}`);
-      expect(foreignLeft.status).toBe(403);
+      expect(foreignLeft.status).toBe(404);
     });
 
     test('User A cannot query or read analytics metadata from User B dataset', async () => {
       const meta = await request(app)
         .get(`/api/analytics/${datasetBId}/metadata`)
         .set('Authorization', `Bearer ${tokenA}`);
-      expect(meta.status).toBe(403);
+      expect(meta.status).toBe(404);
 
       const recs = await request(app)
         .get(`/api/analytics/${datasetBId}/recommendations`)
         .set('Authorization', `Bearer ${tokenA}`);
-      expect(recs.status).toBe(403);
+      expect(recs.status).toBe(404);
 
       const query = await request(app)
         .post(`/api/analytics/${datasetBId}/query`)
@@ -374,14 +374,14 @@ describe('Cross-User Data Isolation and Server-Side Ownership Enforcement', () =
           yField: 'measurement',
           aggregation: 'average',
         });
-      expect(query.status).toBe(403);
+      expect(query.status).toBe(404);
     });
 
     test('User A cannot view or overwrite User B workspace definitions', async () => {
       const getWs = await request(app)
         .get(`/api/analytics/${datasetBId}/workspace`)
         .set('Authorization', `Bearer ${tokenA}`);
-      expect(getWs.status).toBe(403);
+      expect(getWs.status).toBe(404);
 
       const saveWs = await request(app)
         .put(`/api/analytics/${datasetBId}/workspace`)
@@ -390,7 +390,7 @@ describe('Cross-User Data Isolation and Server-Side Ownership Enforcement', () =
           sheet: 'Energy',
           visuals: [{ id: 'hacked-vis', title: 'Tampered Visual' }],
         });
-      expect(saveWs.status).toBe(403);
+      expect(saveWs.status).toBe(404);
 
       // Verify User B workspace was not modified
       const checkWs = await request(app)
@@ -404,7 +404,7 @@ describe('Cross-User Data Isolation and Server-Side Ownership Enforcement', () =
       const recs = await request(app)
         .get(`/api/recommendations/datasets/${datasetBId}`)
         .set('Authorization', `Bearer ${tokenA}`);
-      expect(recs.status).toBe(403);
+      expect(recs.status).toBe(404);
     });
 
     test('User A cannot generate or export reports for User B dataset', async () => {
@@ -413,22 +413,22 @@ describe('Cross-User Data Isolation and Server-Side Ownership Enforcement', () =
         const res = await request(app)
           .get(`/api/reports/${datasetBId}/${rep}`)
           .set('Authorization', `Bearer ${tokenA}`);
-        expect(res.status).toBe(403);
+        expect(res.status).toBe(404);
 
         const pdf = await request(app)
           .get(`/api/reports/${datasetBId}/${rep}/pdf`)
           .set('Authorization', `Bearer ${tokenA}`);
-        expect(pdf.status).toBe(403);
+        expect(pdf.status).toBe(404);
 
         const csv = await request(app)
           .get(`/api/reports/${datasetBId}/${rep}/csv`)
           .set('Authorization', `Bearer ${tokenA}`);
-        expect(csv.status).toBe(403);
+        expect(csv.status).toBe(404);
 
         const xlsx = await request(app)
           .get(`/api/reports/${datasetBId}/${rep}/xlsx`)
           .set('Authorization', `Bearer ${tokenA}`);
-        expect(xlsx.status).toBe(403);
+        expect(xlsx.status).toBe(404);
       }
     });
 
@@ -436,7 +436,7 @@ describe('Cross-User Data Isolation and Server-Side Ownership Enforcement', () =
       const forbidden = await request(app)
         .get(`/api/analytics/${datasetBId}/meter-drilldown`)
         .set('Authorization', `Bearer ${tokenA}`);
-      expect(forbidden.status).toBe(403);
+      expect(forbidden.status).toBe(404);
       expect(forbidden.body.data).toBeUndefined();
       expect(forbidden.body.error?.message ?? forbidden.body.message).toBeTruthy();
 
@@ -445,7 +445,7 @@ describe('Cross-User Data Isolation and Server-Side Ownership Enforcement', () =
       const forgedSheet = await request(app)
         .get(`/api/analytics/${datasetBId}/meter-drilldown?sheet=Energy&page=1&pageSize=200&onlyExceptions=true`)
         .set('Authorization', `Bearer ${tokenA}`);
-      expect(forgedSheet.status).toBe(403);
+      expect(forgedSheet.status).toBe(404);
       expect(JSON.stringify(forgedSheet.body)).not.toContain('measurement');
     });
   });
@@ -497,7 +497,7 @@ describe('Cross-User Data Isolation and Server-Side Ownership Enforcement', () =
       const userBWs = await request(app)
         .get(`/api/analytics/${datasetAId}/workspace`)
         .set('Authorization', `Bearer ${tokenB}`);
-      expect(userBWs.status).toBe(403);
+      expect(userBWs.status).toBe(404);
     });
   });
 

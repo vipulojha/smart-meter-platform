@@ -20,9 +20,11 @@ import Button from '../components/ui/Button';
 import Badge from '../components/ui/Badge';
 import VisualizationCard from '../components/analytics/VisualizationCard';
 import DatasetWorkflow from '../components/datasets/DatasetWorkflow';
+import { useConfirmDialog } from '../hooks/useConfirmDialog';
+import MultiSourceReportWizard from '../components/reports/MultiSourceReportWizard';
 
 const VISUAL_TYPES = [
-  ['kpi', 'KPI / Stat Card'],
+  ['kpi', 'Summary card'],
   ['bar', 'Bar Chart'],
   ['column', 'Column Chart'],
   ['line', 'Line Chart'],
@@ -30,7 +32,7 @@ const VISUAL_TYPES = [
   ['pie', 'Pie Chart'],
   ['donut', 'Donut Chart'],
   ['scatter', 'Scatter Plot'],
-  ['histogram', 'Histogram'],
+  ['histogram', 'Value distribution'],
   ['table', 'Table'],
   ['heatmap', 'Heatmap'],
 ];
@@ -42,29 +44,29 @@ const AGGREGATIONS = [
   ['minimum', 'Minimum'],
   ['maximum', 'Maximum'],
   ['count', 'Count'],
-  ['distinctCount', 'Distinct Count'],
+  ['distinctCount', 'Unique values'],
 ];
 
 const FIELD_GROUPS = [
-  ['numeric', 'Numeric'],
-  ['categorical', 'Categorical'],
-  ['datetime', 'Date / Time'],
-  ['boolean', 'Boolean'],
+  ['numeric', 'Numbers'],
+  ['categorical', 'Categories'],
+  ['datetime', 'Dates and times'],
+  ['boolean', 'Yes / no'],
   ['text', 'Text'],
-  ['identifier', 'Identifier'],
+  ['identifier', 'IDs'],
   ['other', 'Other'],
 ];
 
 function fieldContext(field) {
-  if (field.classification !== 'numeric') return `${field.cardinality.toLocaleString()} unique`;
-  const confidence = field.typeConfidence == null ? 'confidence unavailable' : `${field.typeConfidence}% confidence`;
-  const percentile = field.percentiles?.p50 == null ? '' : ` · P50 ${Number(field.percentiles.p50).toLocaleString()}`;
-  const outliers = field.outlierCount == null ? '' : ` · ${field.outlierCount.toLocaleString()} outliers`;
-  return `${confidence}${percentile}${outliers}`;
+  if (field.classification !== 'numeric') return `${(field.cardinality ?? 0).toLocaleString()} unique values`;
+  const percentile = field.percentiles?.p50 == null ? '' : `Middle value ${Number(field.percentiles.p50).toLocaleString()}`;
+  const outliers = field.outlierCount == null ? '' : `${field.outlierCount.toLocaleString()} unusual values`;
+  return [percentile, outliers].filter(Boolean).join(' · ');
 }
 
 export default function AnalyticsPage() {
   const navigate = useNavigate();
+  const { confirm, dialog } = useConfirmDialog();
   const [searchParams, setSearchParams] = useSearchParams();
   const requestedDataset = searchParams.get('dataset') || '';
   const requestedVisualId = searchParams.get('visualId') || '';
@@ -86,6 +88,7 @@ export default function AnalyticsPage() {
   const [errorMessage, setErrorMessage] = useState('');
   const [successMessage, setSuccessMessage] = useState('');
   const [workspaceMeta, setWorkspaceMeta] = useState(null);
+  const [multiSourceWizardOpen, setMultiSourceWizardOpen] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -96,7 +99,7 @@ export default function AnalyticsPage() {
         setUploads(rows);
         setUploadId((current) => current || (rows.some((row) => row.id === requestedDataset) ? requestedDataset : rows[0]?.id || ''));
       } catch (error) {
-        if (active) setErrorMessage(getApiErrorMessage(error, 'Unable to load datasets.'));
+        if (active) setErrorMessage(getApiErrorMessage(error, 'We couldn’t load your datasets. Refresh the page and try again.'));
       } finally {
         if (active) setLoading(false);
       }
@@ -134,7 +137,7 @@ export default function AnalyticsPage() {
             navigate('/unauthorized', { replace: true });
             return;
           }
-          setErrorMessage(getApiErrorMessage(error, 'Unable to prepare analytics for this dataset.'));
+          setErrorMessage(getApiErrorMessage(error, 'We couldn’t prepare this dataset for analysis. Check the file and try again.'));
         }
       } finally {
         if (active) setWorkspaceLoading(false);
@@ -173,7 +176,7 @@ export default function AnalyticsPage() {
             navigate('/unauthorized', { replace: true });
             return;
           }
-          setErrorMessage(getApiErrorMessage(error, 'Unable to load analytics workspace.'));
+          setErrorMessage(getApiErrorMessage(error, 'We couldn’t load the chart settings. Try again.'));
         }
       } finally {
         if (active) setWorkspaceLoading(false);
@@ -208,7 +211,7 @@ export default function AnalyticsPage() {
         try {
           return [visual.id, await runAnalyticsQuery(uploadId, visual)];
         } catch (error) {
-          return [visual.id, { data: [], error: getApiErrorMessage(error, 'Visual query failed.') }];
+          return [visual.id, { data: [], error: getApiErrorMessage(error, 'We couldn’t load this chart. Try again or choose a different chart.') }];
         }
       })
     );
@@ -229,7 +232,7 @@ export default function AnalyticsPage() {
       await executeVisuals(workspace.visuals);
       if (message) setSuccessMessage(message);
     } catch (error) {
-      setErrorMessage(getApiErrorMessage(error, 'Unable to save visualization changes.'));
+      setErrorMessage(getApiErrorMessage(error, 'We couldn’t save these chart changes. Try again.'));
     } finally {
       setWorkspaceLoading(false);
     }
@@ -238,11 +241,11 @@ export default function AnalyticsPage() {
   async function autoGenerate() {
     setWorkspaceLoading(true);
     setErrorMessage('');
-    setGeneratingProgress('Analyzing dataset schema…');
+    setGeneratingProgress('Reviewing the dataset…');
     try {
-      setGeneratingProgress('Classifying dimensions & metrics…');
+      setGeneratingProgress('Finding useful patterns…');
       const recommended = await fetchRecommendedVisuals(uploadId, sheetName);
-      setGeneratingProgress('Building analytical visuals…');
+      setGeneratingProgress('Creating charts…');
       const saved = await persistAnalyticsWorkspace(uploadId, sheetName, recommended);
       setVisuals(saved.visuals || recommended);
       setWorkspaceMeta(saved);
@@ -250,7 +253,7 @@ export default function AnalyticsPage() {
       setGeneratingProgress('Preparing dashboard…');
       navigate(`/analytics/dashboard?dataset=${uploadId}${sheetName ? `&sheet=${encodeURIComponent(sheetName)}` : ''}`);
     } catch (error) {
-      setErrorMessage(getApiErrorMessage(error, 'Unable to generate recommended visuals.'));
+      setErrorMessage(getApiErrorMessage(error, 'We couldn’t create suggested charts for this dataset. Check the data and try again.'));
     } finally {
       setWorkspaceLoading(false);
       setGeneratingProgress('');
@@ -295,8 +298,14 @@ export default function AnalyticsPage() {
     saveAndRun([...visuals, duplicate], 'Visual duplicated.');
   }
 
-  function deleteVisual(visual) {
-    if (!window.confirm(`Delete "${visual.title}"?`)) return;
+  async function deleteVisual(visual) {
+    const confirmed = await confirm({
+      title: 'Delete visual?',
+      description: `"${visual.title}" will be removed from this analytics workspace. This cannot be undone.`,
+      confirmLabel: 'Delete visual',
+      destructive: true,
+    });
+    if (!confirmed) return;
     const next = visuals.filter((entry) => entry.id !== visual.id);
     setSelectedId(next[0]?.id || '');
     saveAndRun(next, 'Visual deleted.');
@@ -328,9 +337,19 @@ export default function AnalyticsPage() {
     <Section className="space-y-6">
       <PageHeader
         title="Analytics workspace"
-        subtitle="Explore dataset dimensions, launch automated dashboards, or customize analytical visuals."
+        subtitle="Explore your data, open a suggested dashboard, or create your own charts."
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => setMultiSourceWizardOpen(true)}
+              className="flex items-center gap-1.5"
+              aria-describedby="multi-dataset-report-description"
+            >
+              <span className="material-symbols-outlined text-sm" aria-hidden="true">library_books</span>
+              <span>Create Multi-Dataset Report</span>
+            </Button>
             {visuals.length > 0 && (
               <Button
                 variant="primary"
@@ -379,6 +398,8 @@ export default function AnalyticsPage() {
           </div>
         }
       />
+
+      <p id="multi-dataset-report-description" className="-mt-2 text-xs text-on-surface-variant">Upload or select multiple datasets to generate one consolidated analytical report.</p>
 
       {errorMessage ? (
         <div className="flex items-center gap-3 rounded-lg border border-error/30 bg-error/10 p-4 text-xs text-error" role="alert">
@@ -438,12 +459,12 @@ export default function AnalyticsPage() {
 
           <div className="hidden sm:flex flex-wrap items-center gap-2 pt-4">
             <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-surface-container-low border border-outline-variant/30 font-mono text-[11px] text-on-surface">
-              <span className="text-outline">Schema:</span>
-              <span className="font-semibold">{currentSheet ? `${currentSheet.fields?.length || currentSheet.columnCount} fields detected` : 'Ready'}</span>
+              <span className="text-outline">Columns:</span>
+              <span className="font-semibold">{currentSheet ? `${currentSheet.fields?.length || currentSheet.columnCount} found` : 'Ready'}</span>
             </div>
             <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-surface-container-low border border-outline-variant/30 font-mono text-[11px] text-on-surface">
-              <span className="text-outline">Engine:</span>
-              <span className="font-semibold">Auto-Generated Analytics</span>
+              <span className="text-outline">Dashboard:</span>
+              <span className="font-semibold">Suggested charts</span>
             </div>
           </div>
         </div>
@@ -479,7 +500,7 @@ export default function AnalyticsPage() {
             <div className="h-6 w-6 animate-spin rounded-full border-2 border-primary border-t-transparent shrink-0" />
             <div>
               <p className="text-xs font-bold text-primary tracking-wide uppercase">{generatingProgress}</p>
-              <p className="text-[11px] text-on-surface-variant">Classifying fields, calculating aggregates, and generating visual widgets.</p>
+              <p className="text-[11px] text-on-surface-variant">Checking columns and preparing charts from your data.</p>
             </div>
           </div>
         </Card>
@@ -490,7 +511,7 @@ export default function AnalyticsPage() {
         <Card className="rounded-xl border border-primary/20 bg-surface-container-lowest p-5 shadow-xs">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="flex items-start sm:items-center gap-3.5">
-              <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-primary text-white shrink-0 shadow-xs" aria-hidden="true">
+              <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-primary text-primary-content shrink-0 shadow-xs" aria-hidden="true">
                 <span className="material-symbols-outlined text-[24px]">monitoring</span>
               </div>
               <div>
@@ -528,7 +549,7 @@ export default function AnalyticsPage() {
           title="No datasets yet"
           description="Upload a CSV or XLSX dataset before building analytics."
           actionLabel="Upload dataset"
-          onAction={() => window.location.assign('/upload')}
+          onAction={() => navigate('/upload')}
         />
       ) : currentSheet && showCustomizer ? (
         <WorkspaceLayout
@@ -570,7 +591,7 @@ export default function AnalyticsPage() {
               <p className="mt-1 text-sm text-on-surface-variant">
                 {visuals.length
                   ? `Open ${visuals.length} saved visualizations for ${sheetName}, or customize them when needed.`
-                  : 'Create useful KPIs, trends, distributions, comparisons, and record context from this dataset.'}
+                  : 'Create useful summaries, trends, and comparisons from this dataset.'}
               </p>
             </div>
             <div className="flex flex-col gap-2 sm:min-w-52">
@@ -593,6 +614,12 @@ export default function AnalyticsPage() {
           </CardBody>
         </Card>
       ) : null}
+
+      <MultiSourceReportWizard
+        open={multiSourceWizardOpen}
+        onClose={() => setMultiSourceWizardOpen(false)}
+      />
+      {dialog}
     </Section>
   );
 }
@@ -623,6 +650,20 @@ function WorkspaceLayout(props) {
   } = props;
 
   const selectedVisual = visuals.find((v) => v.id === selectedId) || visuals[0] || null;
+  const { confirm, dialog } = useConfirmDialog();
+
+  async function handleResetWorkspace() {
+    const confirmed = await confirm({
+      title: 'Reset analytics workspace?',
+      description:
+        'All saved visuals in this workspace will be removed. The datasets themselves are not affected. This cannot be undone.',
+      confirmLabel: 'Reset workspace',
+      destructive: true,
+    });
+    if (confirmed) {
+      saveAndRun([], 'Workspace reset.');
+    }
+  }
 
   return (
     <div className="space-y-6">
@@ -635,7 +676,7 @@ function WorkspaceLayout(props) {
               <h2 className="text-sm font-bold uppercase tracking-wider text-on-surface">Analytics workspace</h2>
             </div>
             <p className="mt-0.5 text-xs text-on-surface-variant">
-              Inspect dataset schema fields and configure fine-grained visual mappings, aggregations, or filters.
+              Choose the columns and summaries for your chart, then adjust filters if needed.
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -643,7 +684,7 @@ function WorkspaceLayout(props) {
               <Button
                 variant="outline"
                 size="sm"
-                onClick={() => window.confirm('Reset this saved analytics workspace?') && saveAndRun([], 'Workspace reset.')}
+                onClick={handleResetWorkspace}
                 disabled={workspaceLoading}
                 className="text-xs text-on-surface-variant hover:text-rose-600"
               >
@@ -752,6 +793,7 @@ function WorkspaceLayout(props) {
                 <VisualizationCard
                   visual={draft || selectedVisual}
                   result={results[selectedVisual.id]}
+                  fields={fields}
                   loading={visualLoading[selectedVisual.id]}
                   selected={true}
                   onSelect={() => setSelectedId(selectedVisual.id)}
@@ -778,6 +820,7 @@ function WorkspaceLayout(props) {
           </div>
         </div>
       </section>
+      {dialog}
     </div>
   );
 }
@@ -789,7 +832,7 @@ function ConfigPanel({ draft, fields, updateDraft, updateFilter, applyDraft, can
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <span className="material-symbols-outlined text-primary text-base" aria-hidden="true">tune</span>
-            <h2 className="text-xs font-bold uppercase tracking-wider text-on-surface">Visual configuration</h2>
+            <h2 className="text-xs font-bold uppercase tracking-wider text-on-surface">Chart settings</h2>
           </div>
           {hasUnsavedChanges ? (
             <Badge variant="warning" role="status">
@@ -797,29 +840,29 @@ function ConfigPanel({ draft, fields, updateDraft, updateFilter, applyDraft, can
             </Badge>
           ) : null}
         </div>
-        <p className="mt-0.5 text-xs text-on-surface-variant">Edit analytical mappings and bounded query controls.</p>
+        <p className="mt-0.5 text-xs text-on-surface-variant">Choose what this chart shows.</p>
       </CardHeader>
       <CardBody className="space-y-4 pt-2">
         {draft ? (
           <>
             <Input label="Title" value={draft.title || ''} onChange={(event) => updateDraft('title', event.target.value)} />
-            <Select label="Chart type" value={draft.type} onChange={(event) => updateDraft('type', event.target.value)} placeholder="">
+            <Select label="Chart style" value={draft.type} onChange={(event) => updateDraft('type', event.target.value)} placeholder="">
               {VISUAL_TYPES.map(([value, label]) => (
                 <option key={value} value={value}>
                   {label}
                 </option>
               ))}
             </Select>
-            <FieldSelect label="X axis" value={draft.xField || ''} fields={fields} onChange={(value) => updateDraft('xField', value)} />
-            <FieldSelect label="Y axis / value" value={draft.yField || ''} fields={fields} onChange={(value) => updateDraft('yField', value)} numericPreferred />
-            <FieldSelect label="Legend / color" value={draft.legendField || ''} fields={fields} onChange={(value) => updateDraft('legendField', value)} />
+            <FieldSelect label="Category or date" value={draft.xField || ''} fields={fields} onChange={(value) => updateDraft('xField', value)} />
+            <FieldSelect label="Column to measure" value={draft.yField || ''} fields={fields} onChange={(value) => updateDraft('yField', value)} numericPreferred />
+            <FieldSelect label="Group by" value={draft.legendField || ''} fields={fields} onChange={(value) => updateDraft('legendField', value)} />
             <FieldSelect
               label="Size"
               value={draft.sizeField || ''}
               fields={fields.filter((field) => field.classification === 'numeric')}
               onChange={(value) => updateDraft('sizeField', value)}
             />
-            <Select label="Aggregation" value={draft.aggregation} onChange={(event) => updateDraft('aggregation', event.target.value)} placeholder="">
+            <Select label="Summary" value={draft.aggregation} onChange={(event) => updateDraft('aggregation', event.target.value)} placeholder="">
               {AGGREGATIONS.map(([value, label]) => (
                 <option key={value} value={value}>
                   {label}
@@ -827,13 +870,13 @@ function ConfigPanel({ draft, fields, updateDraft, updateFilter, applyDraft, can
               ))}
             </Select>
             <Select label="Sort" value={draft.sort} onChange={(event) => updateDraft('sort', event.target.value)} placeholder="">
-              <option value="metricDesc">Metric descending</option>
-              <option value="metricAsc">Metric ascending</option>
-              <option value="alphabeticalAsc">Alphabetical ascending</option>
-              <option value="alphabeticalDesc">Alphabetical descending</option>
+              <option value="metricDesc">Highest value first</option>
+              <option value="metricAsc">Lowest value first</option>
+              <option value="alphabeticalAsc">A to Z</option>
+              <option value="alphabeticalDesc">Z to A</option>
             </Select>
             <Input
-              label="Top N / bins"
+              label="How many to show"
               type="number"
               min="1"
               max="50"
@@ -843,7 +886,7 @@ function ConfigPanel({ draft, fields, updateDraft, updateFilter, applyDraft, can
 
             {/* Filter subsection */}
             <div className="rounded-md border border-outline-variant/30 bg-surface-container-low/50 p-3.5">
-              <h3 className="mb-3 text-[11px] font-bold uppercase tracking-wider text-outline">Visual filter</h3>
+              <h3 className="mb-3 text-[11px] font-bold uppercase tracking-wider text-outline">Filter this chart</h3>
               <div className="space-y-3">
                 <FieldSelect label="Field" value={draft.filters?.[0]?.field || ''} fields={fields} onChange={(value) => updateFilter('field', value)} />
                 <Select label="Operator" value={draft.filters?.[0]?.operator || 'equals'} onChange={(event) => updateFilter('operator', event.target.value)} placeholder="">
@@ -856,7 +899,7 @@ function ConfigPanel({ draft, fields, updateDraft, updateFilter, applyDraft, can
                   <option value="before">Before</option>
                   <option value="after">After</option>
                 </Select>
-                <Input label="Value" value={draft.filters?.[0]?.value || ''} onChange={(event) => updateFilter('value', event.target.value)} />
+                <Input label="Filter value" value={draft.filters?.[0]?.value || ''} onChange={(event) => updateFilter('value', event.target.value)} />
                 {draft.filters?.[0]?.operator === 'between' ? (
                   <Input label="End value" value={draft.filters?.[0]?.valueTo || ''} onChange={(event) => updateFilter('valueTo', event.target.value)} />
                 ) : null}

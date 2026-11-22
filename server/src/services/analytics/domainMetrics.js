@@ -1,10 +1,38 @@
 import { createHash } from 'node:crypto';
 import AnalyticsChunk from '../../models/AnalyticsChunk.js';
 import { evaluateMeterFlags } from '../domains/profiles/sgm/telemetryFlags.js';
+import {
+  TAMPER_COUNTER_FIELDS,
+  TELEMETRY_RESOLVER_MODE,
+  resolveTelemetryFields,
+} from '../domains/telemetryFields.js';
 import { CANONICAL_SECTIONS, OPERATIONAL_THRESHOLDS } from './domainConstants.js';
 
 /** Re-exported for backward compatibility with existing importers. */
 export { CANONICAL_SECTIONS, OPERATIONAL_THRESHOLDS };
+
+/** Verified display semantics for fields on an SGM telemetry sheet only. */
+export function getSgmFieldPresentation(field) {
+  const identity = `${field?.key || ''} ${field?.label || ''}`;
+  if (/total[\s_-]*consum/i.test(identity)) {
+    return { displayLabel: 'Total Consumption (raw)' };
+  }
+  if (/gas[\s_-]*consum|consum[\s_-]*m3/i.test(identity)) {
+    return { displayLabel: 'Gas Consumption', unit: 'm³' };
+  }
+  if (/battery[\s_-]*volt|battery_voltage/i.test(identity)) {
+    return { displayLabel: 'Battery Voltage', unit: 'V' };
+  }
+  if (/internal[\s_-]*temperature|meter.*temp|temperature/i.test(identity)) {
+    const displayLabel = String(field.label || 'Temperature').replace(/\s*\((?:°?c|degc)\)\s*/i, '').trim();
+    return { displayLabel, unit: '°C' };
+  }
+  if (/rssi/i.test(identity)) {
+    const label = field.label || 'RSSI';
+    return { displayLabel: /\(raw\)/i.test(label) ? label : `${label} (raw)` };
+  }
+  return null;
+}
 
 /**
  * SOV status values verified in the telemetry source. Anything outside this set
@@ -424,12 +452,10 @@ export function detectDatasetDomain(fields = []) {
 }
 
 /**
- * Resolves the physical row keys used by the summary from the sheet schema
- * instead of assuming slugified header names. Source headers vary
- * (`Gas Consumption (m3)` vs `Gas Consumption (m3)`), and a hardcoded key would
- * silently report 0 for a present column.
+ * Legacy resolver, retained as the rollback path for the canonical resolver.
+ * The canonical resolver in `domains/telemetryFields.js` replaces it.
  */
-function resolveTelemetryKeys(sheet) {
+function resolveLegacyTelemetryKeys(sheet) {
   const fields = Array.isArray(sheet?.fields) ? sheet.fields : [];
   const byPattern = (...patterns) => {
     for (const pattern of patterns) {
@@ -463,18 +489,43 @@ function resolveTelemetryKeys(sheet) {
 }
 
 /**
+ * Resolves the physical row keys used by the summary from the sheet schema
+ * instead of assuming slugified header names. Source headers vary
+ * (`Gas Consumption (m3)` vs `Gas Consumption (m3)`), and a hardcoded key would
+ * silently report 0 for a present column.
+ *
+ * The canonical resolver is shared with the drilldown, the recommendation
+ * builder and the meter flag evaluator, so every surface resolves the same
+ * source column for the same measurement.
+ */
+function resolveTelemetryResolution(sheet) {
+  if (TELEMETRY_RESOLVER_MODE === 'legacy') {
+    return {
+      schemaAvailable: Array.isArray(sheet?.fields) && sheet.fields.length > 0,
+      keys: resolveLegacyTelemetryKeys(sheet),
+      resolutions: {},
+      unresolved: [],
+      ambiguous: [],
+    };
+  }
+  return resolveTelemetryFields(sheet);
+}
+
+/**
  * Computes SGM Operational Summary across raw telemetry chunks.
  * Streamed via cursor, bounded memory, strictly ordered by (Date Rx DESC, TimeRx DESC, Record No DESC).
  */
 export async function computeSgmOperationalSummary(uploadId, sheet) {
   if (!sheet) return null;
-  const keys = resolveTelemetryKeys(sheet);
+  const resolution = resolveTelemetryResolution(sheet);
+  const keys = resolution.keys;
   const latestPerMeter = new Map();
   let totalRecords = 0;
   let totalGas = 0;
   const dateCounts = new Map();
   const tamperMeters = new Set();
   let totalTamperIndicatorRows = 0;
+  const tamperColumns = TAMPER_COUNTER_FIELDS.map((counter) => keys[counter.property]).filter(Boolean);
 
   for await (const chunk of AnalyticsChunk.find({ uploadId, sheetName: sheet.sheetName }).sort({ chunkIndex: 1 }).lean().cursor()) {
     for (const row of chunk.rows) {
@@ -498,14 +549,9 @@ export async function computeSgmOperationalSummary(uploadId, sheet) {
         dateCounts.set(dtRx, (dateCounts.get(dtRx) || 0) + 1);
       }
 
-      const hasTamper =
-        Number(row[keys.batteryRemoveTamper]) > 0 ||
-        Number(row[keys.caseTamper]) > 0 ||
-        Number(row[keys.sovTamper]) > 0 ||
-        Number(row[keys.excessiveFlow]) > 0 ||
-        Number(row[keys.unmountedTamper]) > 0 ||
-        Number(row[keys.invalidUserTamper]) > 0 ||
-        Number(row.magnet_tamper) > 0;
+      // Tamper columns are cumulative counters, so a non-zero value is an
+      // indicator, never a verified event count.
+      const hasTamper = tamperColumns.some((column) => Number(row[column]) > 0);
 
       if (hasTamper) {
         tamperMeters.add(mid);
@@ -533,6 +579,10 @@ export async function computeSgmOperationalSummary(uploadId, sheet) {
           batteryRemoveTamper: Number(row[keys.batteryRemoveTamper]) || 0,
           sovTamper: Number(row[keys.sovTamper]) || 0,
           excessiveGasFlow: Number(row[keys.excessiveFlow]) || 0,
+          unmountedTamper: Number(row[keys.unmountedTamper]) || 0,
+          caseTamper: Number(row[keys.caseTamper]) || 0,
+          invalidUserTamper: Number(row[keys.invalidUserTamper]) || 0,
+          magnetTamper: Number(row[keys.magnetTamper]) || 0,
         });
       }
     }
@@ -651,6 +701,14 @@ export async function computeSgmOperationalSummary(uploadId, sheet) {
     exceptionCount: totalExceptions,
     exceptionsTruncated: totalExceptions > boundedExceptions.length,
     thresholds: OPERATIONAL_THRESHOLDS,
+    // How each logical field was mapped onto a source column. Unresolved and
+    // ambiguous mappings are published rather than guessed at, so a reader can
+    // see which figures are backed by a verified source column.
+    fieldResolution: {
+      schemaAvailable: resolution.schemaAvailable,
+      unresolved: resolution.unresolved,
+      ambiguous: resolution.ambiguous,
+    },
     takeaways: {
       overview: `${activeOnLatestDate} of ${observedFleet} observed meters (${reportingPct}%) reported telemetry on latest available date (${latestDate}).`,
       health: `${lowBattery.length} meters have cell voltage below ${OPERATIONAL_THRESHOLDS.LOW_BATTERY_V}V; ${sovStuck.length} meters have SOV Stuck failure; ${unmeasuredSignal.length} meters have an unmeasured RSSI reading.`,
@@ -716,20 +774,32 @@ export function buildSgmTelemetryRecommendations(_sheet, fields) {
   }
   const fieldKey = (pattern) => schema.find((f) => pattern.test(f.key) || pattern.test(f.label))?.key || null;
 
-  const meterIdKey = fieldKey(/meter.*(id|number|no)/i) || fieldKey(/^meter$/i);
-  const dateRxKey = fieldKey(/date.*rx/i) || fieldKey(/^date$/i);
-  const gasConsKey = fieldKey(/gas.*consum/i) || fieldKey(/consum.*m3/i);
-  const totalConsKey = fieldKey(/total.*consum/i);
-  const batteryVoltKey = fieldKey(/battery.*volt/i) || fieldKey(/volt/i);
-  const rssiKey = fieldKey(/rssi/i);
-  const tempKey = fieldKey(/temp/i);
-  const balanceKey = fieldKey(/account.*balance/i) || fieldKey(/^balance$/i);
-  const eBalanceKey = fieldKey(/e.*balance/i);
-  const tariffKey = fieldKey(/tarr?iff.*name/i) || fieldKey(/tariff/i);
-  const sovStatusKey = fieldKey(/sov.*status/i) || fieldKey(/^sov/i);
-  const battTamperKey = fieldKey(/battery.*remove/i);
-  const sovTamperKey = fieldKey(/sov.*tamper/i);
-  const flowTamperKey = fieldKey(/excessive.*flow/i);
+  // The canonical resolver is shared with the operational summary and the
+  // drilldown, so a recommendation can never chart a different source column
+  // than the summary reports on.
+  const legacy = TELEMETRY_RESOLVER_MODE === 'legacy';
+  const resolved = legacy ? {} : resolveTelemetryFields({ fields: schema }).keys;
+  const key = (logical, ...legacyPatterns) =>
+    (legacy ? legacyPatterns.reduce((hit, pattern) => hit || fieldKey(pattern), null) : resolved[logical]) || null;
+
+  const meterIdKey = key('meterId', /meter.*(id|number|no)/i, /^meter$/i);
+  const dateRxKey = key('dateRx', /date.*rx/i, /^date$/i);
+  const gasConsKey = key('gasConsumption', /gas.*consum/i, /consum.*m3/i);
+  const totalConsKey = key('totalConsumption', /total.*consum/i);
+  const batteryVoltKey = key('batteryVoltage', /battery.*volt/i, /volt/i);
+  const rssiKey = key('rssi', /rssi/i);
+  const tempKey = key('temperature', /temp/i);
+  const balanceKey = key('accountBalance', /account.*balance/i, /^balance$/i);
+  const eBalanceKey = key('eBalance', /e.*balance/i);
+  const tariffKey = key('tariff', /tarr?iff.*name/i, /tariff/i);
+  const sovStatusKey = key('sovStatus', /sov.*status/i, /^sov/i);
+  const battTamperKey = key('batteryRemoveTamper', /battery.*remove/i);
+  const sovTamperKey = key('sovTamper', /sov.*tamper/i);
+  const flowTamperKey = key('excessiveFlow', /excessive.*flow/i);
+  const caseTamperKey = key('caseTamper', /case.*tamper/i);
+  const magnetTamperKey = key('magnetTamper', /magnet.*tamper/i);
+  const unmountedTamperKey = key('unmountedTamper', /unmount.*tamper/i);
+  const invalidUserTamperKey = key('invalidUserTamper', /invalid.*user/i);
   const checksumKey = fieldKey(/checksum/i);
 
   /**
@@ -763,38 +833,42 @@ export function buildSgmTelemetryRecommendations(_sheet, fields) {
   // Section 1: Fleet & Communication
   add({ type: 'kpi', yField: meterIdKey, aggregation: 'count', title: 'Total Telemetry Records', section: CANONICAL_SECTIONS.OVERVIEW, description: 'Total telemetry records received across the observed period.' });
   add({ type: 'kpi', yField: meterIdKey, aggregation: 'distinctCount', title: 'Observed Meters (Unique)', section: CANONICAL_SECTIONS.OVERVIEW, description: 'Distinct meters that sent at least one telemetry record in the observed period. This is the observed population, not the installed fleet.' });
-  add({ type: 'kpi', yField: gasConsKey, aggregation: 'sum', title: 'Total Gas Consumption (m3)', section: CANONICAL_SECTIONS.OVERVIEW, description: 'Cumulative gas volume delivered across observed reporting period.' });
-  add({ type: 'kpi', yField: gasConsKey, aggregation: 'average', title: 'Average Gas Consumption (m3)', section: CANONICAL_SECTIONS.OVERVIEW, description: 'Average volume delivered per reading interval.' });
+  add({ type: 'kpi', yField: gasConsKey, aggregation: 'sum', title: 'Total Gas Consumption (m³)', section: CANONICAL_SECTIONS.OVERVIEW, description: 'Cumulative gas volume delivered across observed reporting period.' });
+  add({ type: 'kpi', yField: gasConsKey, aggregation: 'average', title: 'Average Gas Consumption (m³)', section: CANONICAL_SECTIONS.OVERVIEW, description: 'Average volume delivered per reading interval.' });
 
   // Section 2: Health & Connectivity
   add({ type: 'kpi', yField: batteryVoltKey, aggregation: 'average', title: 'Average Battery Voltage (V)', section: CANONICAL_SECTIONS.HEALTH, description: 'Fleet average primary cell voltage.' });
   add({ type: 'kpi', yField: rssiKey, aggregation: 'average', title: 'Average NB-IoT RSSI (raw)', section: CANONICAL_SECTIONS.HEALTH, description: 'Average of the raw NB-IoT RSSI reading. The source column is unsigned and carries no verified dBm unit.' });
   add({ type: 'histogram', yField: batteryVoltKey, aggregation: 'count', topN: 12, title: 'Battery Voltage (V) distribution', section: CANONICAL_SECTIONS.HEALTH, description: 'Shows cell voltage spread and highlights meters approaching the low voltage threshold.' });
   add({ type: 'histogram', yField: rssiKey, aggregation: 'count', topN: 10, title: 'NB-IoT RSSI (raw) distribution', section: CANONICAL_SECTIONS.HEALTH, description: 'Shows the spread of raw RSSI readings, including the zero placeholder used when no measurement was recorded.' });
-  add({ type: 'histogram', yField: tempKey, aggregation: 'count', topN: 10, title: 'Meter Internal Temperature (degC) distribution', section: CANONICAL_SECTIONS.HEALTH, description: 'Shows temperature spread and highlights readings above the verified high temperature threshold.' });
+  add({ type: 'histogram', yField: tempKey, aggregation: 'count', topN: 10, title: 'Meter Internal Temperature (°C) distribution', section: CANONICAL_SECTIONS.HEALTH, description: 'Shows temperature spread and highlights readings above the verified high temperature threshold.' });
 
   // Section 3: Consumption & Usage
-  add({ type: 'line', xField: dateRxKey, yField: gasConsKey, aggregation: 'average', sort: 'alphabeticalAsc', topN: 30, title: 'Gas Consumption (m3) over time', section: CANONICAL_SECTIONS.CONSUMPTION, description: 'Tracks daily average gas consumption trends across the fleet.' });
-  add({ type: 'line', xField: dateRxKey, yField: totalConsKey, aggregation: 'sum', sort: 'alphabeticalAsc', topN: 30, title: 'Total Consumption (m3) over time', section: CANONICAL_SECTIONS.CONSUMPTION, description: 'Tracks cumulative meter register advancement across reporting dates.' });
-  add({ type: 'column', xField: meterIdKey, yField: gasConsKey, aggregation: 'sum', sort: 'metricDesc', topN: 10, title: 'Top 10 Meters by Gas Consumption (m3)', section: CANONICAL_SECTIONS.CONSUMPTION, description: 'Identifies high-demand customer meters accounting for majority volume.' });
-  add({ type: 'histogram', yField: gasConsKey, aggregation: 'count', topN: 15, title: 'Gas Consumption (m3) distribution', section: CANONICAL_SECTIONS.CONSUMPTION, description: 'Reveals the spread of interval gas readings, including zero-usage frequency and high-volume intervals.' });
+  add({ type: 'line', xField: dateRxKey, yField: gasConsKey, aggregation: 'average', sort: 'alphabeticalAsc', topN: 30, title: 'Gas Consumption (m³) over time', section: CANONICAL_SECTIONS.CONSUMPTION, description: 'Tracks daily average gas consumption trends across the fleet.' });
+  add({ type: 'line', xField: dateRxKey, yField: totalConsKey, aggregation: 'sum', sort: 'alphabeticalAsc', topN: 30, title: 'Total Consumption (raw) by Date', section: CANONICAL_SECTIONS.CONSUMPTION, description: 'Shows the sum of source Total Consumption values by reporting date. This raw field is not treated as interval gas consumption.' });
+  add({ type: 'column', xField: meterIdKey, yField: gasConsKey, aggregation: 'sum', sort: 'metricDesc', topN: 10, title: 'Gas Consumption (m³) by Meter', section: CANONICAL_SECTIONS.CONSUMPTION, description: 'Compares the observed gas volume across meters in this dataset.' });
+  add({ type: 'histogram', yField: gasConsKey, aggregation: 'count', topN: 15, title: 'Gas Consumption (m³) distribution', section: CANONICAL_SECTIONS.CONSUMPTION, description: 'Reveals the spread of interval gas readings, including zero-usage frequency and high-volume intervals.' });
 
   // Section 4: Balance & Commercial
   add({ type: 'histogram', yField: balanceKey, aggregation: 'count', topN: 12, title: 'Account Balance (Rs) distribution', section: CANONICAL_SECTIONS.OPERATIONS, description: 'Exposes customer account balance spread and low balance frequency (<Rs 100).' });
   add({ type: 'histogram', yField: eBalanceKey, aggregation: 'count', topN: 10, title: 'E-Balance (Rs) distribution', section: CANONICAL_SECTIONS.OPERATIONS, description: 'Exposes reserve credit levels and active E-balance utilization (<Rs 250).' });
   add({ type: 'column', xField: tariffKey, yField: meterIdKey, aggregation: 'count', sort: 'metricDesc', topN: 5, title: 'Tariff Classification breakdown', section: CANONICAL_SECTIONS.OPERATIONS, description: 'Shows proportion of meters on Standard tariff vs Undefined rate plans.' });
-  add({ type: 'column', xField: tariffKey, yField: gasConsKey, aggregation: 'average', sort: 'metricDesc', topN: 5, title: 'Average Gas Consumption (m3) by Tarrif Name', section: CANONICAL_SECTIONS.OPERATIONS, description: 'Compares average consumption across rate categories.' });
+  add({ type: 'column', xField: tariffKey, yField: gasConsKey, aggregation: 'average', sort: 'metricDesc', topN: 5, title: 'Average Gas Consumption (m³) by Tariff', section: CANONICAL_SECTIONS.OPERATIONS, description: 'Compares average interval gas volume across tariff categories.' });
 
   // Section 5: SOV / Valve & Section 6: Tamper & Security
   add({ type: 'column', xField: sovStatusKey, yField: meterIdKey, aggregation: 'count', sort: 'metricDesc', topN: 10, title: 'SOV Status breakdown', section: CANONICAL_SECTIONS.EVENTS, description: 'Quantifies meters in Open, Closed, Not Present, and Stuck states.' });
-  add({ type: 'scatter', xField: batteryVoltKey, yField: gasConsKey, title: 'Gas Consumption (m3) vs Battery Voltage (V)', section: CANONICAL_SECTIONS.EVENTS, description: 'Correlates valve actuator and telemetry load against cell voltage.' });
+  add({ type: 'scatter', xField: batteryVoltKey, yField: gasConsKey, title: 'Gas Consumption (m³) vs Battery Voltage (V)', section: CANONICAL_SECTIONS.EVENTS, description: 'Compares observed interval gas readings with battery voltage. The comparison does not establish a cause-and-effect relationship.' });
   add({ type: 'column', xField: battTamperKey, yField: meterIdKey, aggregation: 'count', sort: 'metricDesc', topN: 5, title: 'Battery Remove Tamper indicator breakdown', section: CANONICAL_SECTIONS.EVENTS, description: 'Groups meters by the cumulative Battery Remove Tamper counter value. The counter accumulates over time, so group size is not an event count.' });
   add({ type: 'column', xField: sovTamperKey, yField: meterIdKey, aggregation: 'count', sort: 'metricDesc', topN: 5, title: 'SOV Tamper indicator breakdown', section: CANONICAL_SECTIONS.EVENTS, description: 'Groups meters by the cumulative SOV Tamper counter value. Group size is not an event count.' });
   add({ type: 'column', xField: flowTamperKey, yField: meterIdKey, aggregation: 'count', sort: 'metricDesc', topN: 5, title: 'Excessive Gas Flow indicator breakdown', section: CANONICAL_SECTIONS.EVENTS, description: 'Groups meters by the cumulative Excessive Gas Flow counter value. Group size is not an event count.' });
+  add({ type: 'column', xField: caseTamperKey, yField: meterIdKey, aggregation: 'count', sort: 'metricDesc', topN: 5, title: 'Case Tamper indicator breakdown', section: CANONICAL_SECTIONS.EVENTS, description: 'Groups meters by the cumulative Case Tamper counter value. Group size is not an event count.' });
+  add({ type: 'column', xField: magnetTamperKey, yField: meterIdKey, aggregation: 'count', sort: 'metricDesc', topN: 5, title: 'Magnet Tamper indicator breakdown', section: CANONICAL_SECTIONS.EVENTS, description: 'Groups meters by the cumulative Magnet Tamper counter value. Group size is not an event count.' });
+  add({ type: 'column', xField: unmountedTamperKey, yField: meterIdKey, aggregation: 'count', sort: 'metricDesc', topN: 5, title: 'Unmounted Tamper indicator breakdown', section: CANONICAL_SECTIONS.EVENTS, description: 'Groups meters by the cumulative Unmounted Tamper counter value. Group size is not an event count.' });
+  add({ type: 'column', xField: invalidUserTamperKey, yField: meterIdKey, aggregation: 'count', sort: 'metricDesc', topN: 5, title: 'Invalid User Login Tamper indicator breakdown', section: CANONICAL_SECTIONS.EVENTS, description: 'Groups meters by the cumulative Invalid User Login Tamper counter value. Group size is not an event count.' });
 
   // Section: Data Coverage / Quality
   add({ type: 'column', xField: checksumKey, yField: meterIdKey, aggregation: 'count', sort: 'metricDesc', topN: 5, title: 'Checksum breakdown', section: CANONICAL_SECTIONS.DATA_QUALITY, description: 'Groups observed records by their checksum value so transmission integrity can be reviewed against the source.' });
-  add({ type: 'table', xField: meterIdKey, yField: gasConsKey, legendField: batteryVoltKey, sizeField: sovStatusKey, topN: 15, title: 'Sample telemetry records', section: CANONICAL_SECTIONS.DATA_QUALITY, description: 'Shows bounded sample records for operational verification.' });
+  add({ type: 'table', xField: meterIdKey, yField: gasConsKey, legendField: batteryVoltKey, sizeField: sovStatusKey, topN: 15, title: 'Sample telemetry rows', section: CANONICAL_SECTIONS.DATA_QUALITY, description: 'Shows a small sample of rows so you can review the source data.' });
 
   return visuals;
 }

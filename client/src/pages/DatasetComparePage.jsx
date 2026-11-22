@@ -33,7 +33,7 @@ export default function DatasetComparePage() {
         }
       } catch (error) {
         if (active) {
-          setErrorMessage(getApiErrorMessage(error, 'Unable to load upload history.'));
+          setErrorMessage(getApiErrorMessage(error, 'We couldn’t load your datasets. Refresh the page and try again.'));
         }
       } finally {
         if (active) {
@@ -53,7 +53,7 @@ export default function DatasetComparePage() {
 
   const handleCompare = async () => {
     if (!leftUploadId || !rightUploadId) {
-      setErrorMessage('Choose two uploads to compare.');
+      setErrorMessage('Choose two datasets to compare.');
       return;
     }
 
@@ -64,7 +64,7 @@ export default function DatasetComparePage() {
       setComparison(result);
       setSearchParams({ leftUploadId, rightUploadId });
     } catch (error) {
-      setErrorMessage(getApiErrorMessage(error, 'Unable to compare datasets.'));
+      setErrorMessage(getApiErrorMessage(error, 'We couldn’t compare these columns. Check your selections and try again.'));
     } finally {
       setComparing(false);
     }
@@ -74,11 +74,16 @@ export default function DatasetComparePage() {
     <Section className="space-y-6">
       <PageHeader
         title="Compare datasets"
-        subtitle="Review structural schema drift, added/removed fields, and datatype mutations between two datasets."
+        subtitle="See how two datasets differ. This comparison does not create a new dataset, and your original datasets stay unchanged."
         actions={
-          <Button as={Link} to="/upload" variant="ghost" size="sm">
-            Back to datasets
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button as={Link} to="/upload/combine" variant="primary" size="sm">
+              Match related rows
+            </Button>
+            <Button as={Link} to="/upload" variant="ghost" size="sm">
+              Back to datasets
+            </Button>
+          </div>
         }
       />
 
@@ -90,17 +95,18 @@ export default function DatasetComparePage() {
         <div className="space-y-6">
           <Card>
             <CardHeader>
-              <h3 className="text-base font-semibold text-base-content">Choose datasets to evaluate</h3>
+              <h3 className="text-base font-semibold text-base-content">Compare structure</h3>
+              <p className="text-sm text-base-content/70">See which columns are different. This only compares the datasets; it does not create a new one.</p>
             </CardHeader>
             <CardBody className="grid gap-4 lg:grid-cols-[1fr_1fr_auto] items-end p-4">
-              <Select label="Left dataset" value={leftUploadId} onChange={(event) => setLeftUploadId(event.target.value)}>
+              <Select label="First dataset" value={leftUploadId} onChange={(event) => setLeftUploadId(event.target.value)}>
                 {uploadOptions.map((option) => (
                   <option key={option.value} value={option.value}>
                     {option.label}
                   </option>
                 ))}
               </Select>
-              <Select label="Right dataset" value={rightUploadId} onChange={(event) => setRightUploadId(event.target.value)}>
+              <Select label="Second dataset" value={rightUploadId} onChange={(event) => setRightUploadId(event.target.value)}>
                 {uploadOptions.map((option) => (
                   <option key={option.value} value={option.value}>
                     {option.label}
@@ -109,7 +115,7 @@ export default function DatasetComparePage() {
               </Select>
               <div>
                 <Button onClick={handleCompare} loading={comparing} disabled={!leftUploadId || !rightUploadId} variant="primary" size="md">
-                  Compare
+                  Compare columns
                 </Button>
               </div>
             </CardBody>
@@ -122,7 +128,7 @@ export default function DatasetComparePage() {
                 <Card>
                   <CardHeader>
                     <div className="flex items-center justify-between">
-                      <span className="text-[10px] font-semibold uppercase tracking-wider text-base-content/50">Left Baseline</span>
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-base-content/50">First dataset</span>
                       <Badge variant="neutral">v{comparison.leftUpload.version || 1}</Badge>
                     </div>
                     <h3 className="text-base font-semibold truncate text-base-content">{comparison.leftUpload.originalName}</h3>
@@ -137,7 +143,7 @@ export default function DatasetComparePage() {
                       <span>{comparison.leftUpload.rowCount?.toLocaleString()}</span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-base-content/50 font-sans">Parser:</span>
+                      <span className="text-base-content/50 font-sans">File format:</span>
                       <span>{comparison.leftUpload.parserType}</span>
                     </div>
                   </CardBody>
@@ -146,7 +152,7 @@ export default function DatasetComparePage() {
                 <Card>
                   <CardHeader>
                     <div className="flex items-center justify-between">
-                      <span className="text-[10px] font-semibold uppercase tracking-wider text-base-content/50">Right Target</span>
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-base-content/50">Second dataset</span>
                       <Badge variant="neutral">v{comparison.rightUpload.version || 1}</Badge>
                     </div>
                     <h3 className="text-base font-semibold truncate text-base-content">{comparison.rightUpload.originalName}</h3>
@@ -161,7 +167,7 @@ export default function DatasetComparePage() {
                       <span>{comparison.rightUpload.rowCount?.toLocaleString()}</span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-base-content/50 font-sans">Parser:</span>
+                      <span className="text-base-content/50 font-sans">File format:</span>
                       <span>{comparison.rightUpload.parserType}</span>
                     </div>
                   </CardBody>
@@ -183,7 +189,7 @@ export default function DatasetComparePage() {
                   </div>
                 </div>
                 <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-4 shadow-xs">
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-amber-800 dark:text-amber-300">Type changes</span>
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-amber-800 dark:text-amber-300">Column type changes</span>
                   <div className="font-mono mt-1 text-2xl sm:text-3xl font-bold text-amber-700 dark:text-amber-400 tabular-nums">
                     {comparison.summary.datatypeChanges}
                   </div>
@@ -211,7 +217,7 @@ export default function DatasetComparePage() {
                       ]}
                       rows={comparison.addedColumns}
                       emptyTitle="No added columns"
-                      emptyDescription="The two schemas do not contain additional columns."
+                      emptyDescription="No extra columns were found between these datasets."
                     />
                   </CardBody>
                 </Card>
@@ -229,14 +235,14 @@ export default function DatasetComparePage() {
                       ]}
                       rows={comparison.removedColumns}
                       emptyTitle="No removed columns"
-                      emptyDescription="The two schemas do not contain removed columns."
+                      emptyDescription="No columns were removed between these datasets."
                     />
                   </CardBody>
                 </Card>
 
                 <Card>
                   <CardHeader>
-                    <h3 className="text-base font-semibold text-base-content">Datatype changes</h3>
+                    <h3 className="text-base font-semibold text-base-content">Column type changes</h3>
                   </CardHeader>
                   <CardBody className="p-4 pt-0">
                     <DataTable
@@ -248,7 +254,7 @@ export default function DatasetComparePage() {
                       ]}
                       rows={comparison.datatypeChanges}
                       emptyTitle="No datatype changes"
-                      emptyDescription="The selected schemas keep the same data types."
+                      emptyDescription="The selected columns keep the same data types."
                     />
                   </CardBody>
                 </Card>
@@ -266,7 +272,7 @@ export default function DatasetComparePage() {
                       ]}
                       rows={comparison.reorderedColumns}
                       emptyTitle="No reordered columns"
-                      emptyDescription="The selected schemas keep the same column order."
+                      emptyDescription="The selected datasets keep the same column order."
                     />
                   </CardBody>
                 </Card>
@@ -274,8 +280,8 @@ export default function DatasetComparePage() {
             </>
           ) : (
             <EmptyState
-              title="Select two uploads"
-              description="Pick two stored datasets to compare their inferred schemas."
+              title="Select two datasets"
+              description="Choose two datasets to see which columns were added, removed, or changed."
             />
           )}
           {errorMessage ? (

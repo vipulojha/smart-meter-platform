@@ -8,6 +8,9 @@ const maxFileSize = 25 * 1024 * 1024;
 
 export default function UploadPage() {
   const inputRef = useRef(null);
+  // Increments whenever the selection is cleared or replaced so an in-flight
+  // upload cannot write progress or a result onto a newer selection.
+  const uploadRunRef = useRef(0);
   const [selectedFile, setSelectedFile] = useState(null);
   const [progress, setProgress] = useState(0);
   const [status, setStatus] = useState('idle');
@@ -32,7 +35,7 @@ export default function UploadPage() {
         }
       } catch (error) {
         if (active) {
-          setMessage(getApiErrorMessage(error, 'Unable to load upload history.'));
+          setMessage(getApiErrorMessage(error, 'We couldn’t load your datasets. Refresh the page and try again.'));
           setStatus('error');
         }
       } finally {
@@ -68,6 +71,7 @@ export default function UploadPage() {
   };
 
   const handleFileSelect = (file) => {
+    uploadRunRef.current += 1;
     setLastUploaded(null);
     const validationError = validateFile(file);
 
@@ -84,6 +88,7 @@ export default function UploadPage() {
   };
 
   const handleClear = () => {
+    uploadRunRef.current += 1;
     setLastUploaded(null);
     setSelectedFile(null);
     setProgress(0);
@@ -105,18 +110,24 @@ export default function UploadPage() {
     setStatus('uploading');
     setMessage('Uploading file...');
     setProgress(0);
+    const runId = uploadRunRef.current + 1;
+    uploadRunRef.current = runId;
+    const isCurrentRun = () => uploadRunRef.current === runId;
 
     try {
       const response = await uploadFile(selectedFile, {
         onUploadProgress: (event) => {
-          if (!event.total) return;
-          setProgress((event.loaded / event.total) * 100);
+          if (!isCurrentRun() || !event.total) return;
+          setProgress(Math.min(100, Math.max(0, (event.loaded / event.total) * 100)));
         },
         onRetry: ({ attempt, maxAttempts, delayMs }) => {
+          if (!isCurrentRun()) return;
           setProgress(0);
           setMessage(`Upload interrupted. Retrying attempt ${attempt} of ${maxAttempts} in ${delayMs / 1000} seconds...`);
         },
       });
+
+      if (!isCurrentRun()) return;
 
       setStatus('success');
       setLastUploaded(response.data);
@@ -136,10 +147,13 @@ export default function UploadPage() {
         inputRef.current.value = '';
       }
     } catch (error) {
+      if (!isCurrentRun()) return;
       setStatus('error');
-      setMessage(getApiErrorMessage(error, 'Upload failed. Please try again.'));
+      setMessage(getApiErrorMessage(error, 'We couldn’t upload this file. Check the file type and size, then try again.'));
     } finally {
-      setLoading(false);
+      if (isCurrentRun()) {
+        setLoading(false);
+      }
     }
   };
 

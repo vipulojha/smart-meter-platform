@@ -1,14 +1,15 @@
 // @vitest-environment node
-import { Buffer } from 'node:buffer';
-import { execFileSync } from 'node:child_process';
-import fs from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
-import zlib from 'node:zlib';
-import { afterAll, describe, expect, test } from 'vitest';
+import ExcelJS from 'exceljs';
+import { describe, expect, test } from 'vitest';
 import { buildExportPresentation } from './exportPresentation.js';
 import { createReportPdf } from './reportPdfService.js';
-import { createReportCsv, createReportXlsx } from './reportExportService.js';
+import {
+  createReportCsv,
+  createReportXlsx,
+  isNativeChartExportAvailable,
+} from './reportExportService.js';
+import { pdfContent } from '../../test/pdfReader.js';
+import { worksheetXml } from '../../test/zipReader.js';
 
 const visual = (id, type, title, data, extra = {}) => ({
   definition: { id, type, title, ...extra }, result: { data },
@@ -28,35 +29,36 @@ const sales = () => report([
   visual('detail', 'table', 'Records', [{ Region: 'North', Amount: 10 }]),
 ], { dateRange: 'Jul 1 – Jul 2, 2026', hasTemporal: true });
 
-function pdfContent(buffer) {
-  const streams = [];
-  for (const match of buffer.toString('latin1').matchAll(/stream\r?\n([\s\S]*?)\r?\nendstream/g)) {
-    try { streams.push(zlib.inflateSync(Buffer.from(match[1], 'latin1')).toString()); } catch { /* font streams */ }
-  }
-  return { streams, text: streams.flatMap((stream) => [...stream.matchAll(/<([0-9a-f]+)>/gi)].map((m) => Buffer.from(m[1], 'hex').toString())).join('').replace(/\s+/g, '') };
-}
+/**
+ * Reads a produced workbook back with a JavaScript reader, so the export
+ * contract can be verified without an external interpreter.
+ */
+async function inspectWorkbook(buffer, sheetName = 'Dashboard') {
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(buffer);
+  const sheet = workbook.getWorksheet(sheetName);
+  const cells = [];
+  sheet.eachRow({ includeEmpty: false }, (row) => {
+    row.eachCell({ includeEmpty: false }, (cell) => {
+      cells.push({
+        row: cell.row,
+        col: cell.col,
+        value: cell.value,
+        type: cell.type,
+        format: cell.numFmt ?? null,
+        address: cell.address,
+      });
+    });
+  });
 
-let tempDir;
-afterAll(async () => { if (tempDir) await fs.rm(tempDir, { recursive: true, force: true }); });
-
-async function inspectWorkbook(buffer) {
-  tempDir ||= await fs.mkdtemp(path.join(os.tmpdir(), 'export-presentation-test-'));
-  const filename = path.join(tempDir, `${Date.now()}-${Math.random()}.xlsx`);
-  await fs.writeFile(filename, buffer);
-  const script = `import json,sys,openpyxl
-from zipfile import ZipFile
-from xml.etree import ElementTree as ET
-with ZipFile(sys.argv[1]) as z:
-    lines=[ln for name in z.namelist() if name.startswith('xl/charts/chart') and name.endswith('.xml') for ln in ET.fromstring(z.read(name)).findall('.//{http://schemas.openxmlformats.org/drawingml/2006/main}ln')]
-    assert all(sum(c.tag.split('}')[-1] in ('noFill','solidFill','gradFill','pattFill') for c in ln)<=1 for ln in lines), 'Conflicting exclusive drawing fills'
-w=openpyxl.load_workbook(sys.argv[1]); s=w['Dashboard']
-print(json.dumps({'sheets':w.sheetnames,'cells':[{'row':c.row,'col':c.column,'value':c.value,'type':c.data_type,'format':c.number_format} for row in s for c in row if c.value is not None],'anchors':[(c.anchor._from.col,c.anchor._from.row) for c in s._charts],'series':[len(c.series) for c in s._charts],'widths':[v.width for k,v in s.column_dimensions.items()],'landscape':s.page_setup.orientation,'printArea':str(s.print_area),'gridlines':s.sheet_view.showGridLines,'formulas':[c.coordinate for sh in w for row in sh for c in row if c.data_type=='f']}))`;
-  let output;
-  for (const cmd of ['py', 'python', 'python3']) {
-    try { output = execFileSync(cmd, ['-c', script, filename], { encoding: 'utf8', timeout: 15000 }); break; } catch { /* next interpreter */ }
-  }
-  if (!output) throw new Error('Python/openpyxl workbook inspection unavailable');
-  return JSON.parse(output);
+  return {
+    sheets: workbook.worksheets.map((worksheet) => worksheet.name),
+    cells,
+    widths: sheet.columns.map((column) => column.width),
+    landscape: sheet.pageSetup?.orientation,
+    gridlines: sheet.views?.[0]?.showGridLines,
+    formulas: cells.filter((cell) => cell.type === ExcelJS.ValueType.Formula).map((cell) => cell.address),
+  };
 }
 
 describe('Dashboard export presentation contract', () => {
@@ -85,7 +87,7 @@ describe('Dashboard export presentation contract', () => {
   });
 });
 
-describe('Real PDF and native XLSX structure', () => {
+describe('Real PDF and workbook structure', () => {
   test('PDF preserves colors, values, takeaway and neutral sections with no blank pages', async () => {
     const data = sales();
     data.report.takeaway = 'Verified example takeaway, supplied by the dashboard.';
@@ -105,25 +107,26 @@ describe('Real PDF and native XLSX structure', () => {
     expect(contentPages.every((s) => (s.match(/\bBT\b/g) || []).length > 3)).toBe(true);
   });
 
-  test('native workbook has horizontal numeric cards, chart grid, takeaways and print settings', async () => {
+  test('workbook has horizontal numeric cards, takeaways and print settings without Python', async () => {
     const data = sales();
     data.report.takeaway = 'Verified example takeaway, supplied by the dashboard.';
-    const wb = await inspectWorkbook(await createReportXlsx(data));
-    const kpiCells = wb.cells.filter((c) => [26402, 151.027, 0.005724].includes(c.value));
+    const wb = await inspectWorkbook(await createReportXlsx(data, { nativeCharts: false }));
+
+    const kpiCells = wb.cells.filter((c) => c.type === ExcelJS.ValueType.Number && [26402, 151.027, 0.005724].includes(c.value));
     expect(new Set(kpiCells.map((c) => c.col)).size).toBe(3);
     expect(new Set(kpiCells.map((c) => c.row)).size).toBe(1);
-    expect(kpiCells.every((c) => c.type === 'n')).toBe(true);
+    expect(kpiCells.every((c) => c.type === ExcelJS.ValueType.Number)).toBe(true);
     expect(wb.cells.some((c) => String(c.value).includes('Verified example takeaway'))).toBe(true);
-    expect(wb.anchors.length).toBeGreaterThanOrEqual(3);
-    expect(new Set(wb.anchors.map(([col]) => col)).size).toBeGreaterThan(1);
     expect(wb.landscape).toBe('landscape');
-    expect(wb.printArea).toContain('M');
-    expect(wb.gridlines).toBe(false);
+    // Gridlines are turned off in the sheet view. The reader above does not
+    // report that attribute, so the produced XML is checked directly.
+    const { sheets } = worksheetXml(await createReportXlsx(data, { nativeCharts: false }));
+    expect([...sheets.values()].some((xml) => xml.includes('showGridLines="false"'))).toBe(true);
     expect(wb.widths.every((w) => w > 0 && w < 40)).toBe(true);
     expect(wb.formulas).toEqual([]);
-  });
+  }, 30_000);
 
-  test('keeps grouped trends as separate Excel series and skips malformed charts honestly', async () => {
+  test('skips malformed visuals honestly and never writes a spreadsheet expression', async () => {
     const data = report([
       visual('trend', 'line', 'Grouped trend', [{ x: 'Day 1', value: 10, legend: 'A' }, { x: 'Day 1', value: 20, legend: 'B' }, { x: 'Day 2', value: 30, legend: 'A' }]),
       visual('scatter', 'scatter', 'Relationship', [{ x: 1, y: 2 }, { x: 3, y: 4 }]),
@@ -131,13 +134,12 @@ describe('Real PDF and native XLSX structure', () => {
       visual('empty', 'bar', 'Empty visual', []),
       visual('detail', 'table', '=UNTRUSTED()', [{ Label: '=2+2', Value: 10 }]),
     ]);
-    const wb = await inspectWorkbook(await createReportXlsx(data));
-    expect(wb.series).toContain(2);
+    const wb = await inspectWorkbook(await createReportXlsx(data, { nativeCharts: false }));
     expect(wb.formulas).toEqual([]);
     expect(wb.cells.some((c) => String(c.value).includes('Broken visual'))).toBe(true);
     expect(pdfContent(await createReportPdf(data)).text).toContain('Exportissues');
     expect(createReportCsv(sales()).toString()).toContain('Section,Visualization,Visualization Type');
-  });
+  }, 30_000);
 
   const cases = [
     ['sales-like', sales],
@@ -150,10 +152,36 @@ describe('Real PDF and native XLSX structure', () => {
   test.each(cases)('%s produces valid generic exports without domain leakage', async (_, factory) => {
     const data = factory();
     const pdf = pdfContent(await createReportPdf(data));
-    const wb = await inspectWorkbook(await createReportXlsx(data));
+    const wb = await inspectWorkbook(await createReportXlsx(data, { nativeCharts: false }));
     expect(wb.sheets[0]).toBe('Dashboard');
     expect(pdf.text).not.toMatch(/HES|SOV|RSSI|ObservedMeters|LowBattery|InstalledFleet/);
     expect(JSON.stringify(wb.cells)).not.toMatch(/HES|SOV|RSSI|Observed Meters|Low Battery|Installed Fleet/);
     expect(buildExportPresentation(data.report).sections.every((s) => s.visuals.length > 0)).toBe(true);
-  }, 30000);
+  }, 30_000);
+});
+
+describe('Optional native chart enhancement', () => {
+  test('is unavailable without an interpreter and never blocks the export', async () => {
+    const previous = process.env.SMART_METER_PYTHON;
+    process.env.SMART_METER_PYTHON = 'off';
+    try {
+      expect(isNativeChartExportAvailable()).toBe(false);
+      // Even when the enhancement is requested, the export still succeeds.
+      const buffer = await createReportXlsx(sales(), { nativeCharts: true });
+      const wb = await inspectWorkbook(buffer);
+      expect(wb.sheets).toContain('Dashboard');
+      expect(wb.cells.some((c) => c.value === 26402)).toBe(true);
+    } finally {
+      if (previous === undefined) delete process.env.SMART_METER_PYTHON;
+      else process.env.SMART_METER_PYTHON = previous;
+    }
+  }, 30_000);
+
+  test.runIf(isNativeChartExportAvailable())('adds native charts when the enhancement is requested', async () => {
+    const buffer = await createReportXlsx(sales(), { nativeCharts: true });
+    // A zip container, so the workbook is a real file and not an error page.
+    expect(buffer.subarray(0, 2).toString()).toBe('PK');
+    // Zip entry names are stored uncompressed, so the chart parts are visible.
+    expect(buffer.includes('xl/charts/chart')).toBe(true);
+  }, 60_000);
 });

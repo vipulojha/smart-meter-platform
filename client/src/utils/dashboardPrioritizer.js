@@ -139,9 +139,9 @@ export function getAdaptiveSectionConfig({ isSgm = false, hasTemporal = false, i
       },
       data_quality: {
         id: 'data_quality',
-        label: 'Data Quality & Records',
+        label: 'Data checks',
         icon: 'query_stats',
-        description: 'Field distributions, cardinality comparisons, and record integrity.',
+        description: 'See how values are spread, how many different values columns contain, and whether rows are complete.',
       },
     };
   }

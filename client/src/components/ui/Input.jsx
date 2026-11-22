@@ -43,7 +43,7 @@ export default function Input({
         ) : null}
       </div>
       {(helperText || error) && (
-        <div id={messageId} className="px-0 pt-0.5">
+        <div id={messageId} className="px-0 pt-0.5" aria-live={error ? 'polite' : undefined}>
           <span className={['text-xs', error ? 'text-error font-medium' : 'text-on-surface-variant/70'].join(' ')}>
             {error || helperText}
           </span>
