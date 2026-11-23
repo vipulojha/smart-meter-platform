@@ -98,7 +98,7 @@ export async function ensureMongoRuntime({ runtimeRoot, mongo, log, download = c
         exitCode: EXIT.DOWNLOAD_FAILED, hint: 'Free some disk space and run START-HERE.bat again.',
       });
     }
-    log.info(`First start: downloading MongoDB Community Server ${mongo.version} (about 810 MB) from MongoDB's official server. This happens only once.`);
+    log.info(`Downloading MongoDB Community Server ${mongo.version} (about 810 MB) from MongoDB's official server. This is needed only once.`);
     log.info(`  ${mongo.url}`);
     await download(mongo.url, p.partial);
     const actual = await sha256File(p.partial);
