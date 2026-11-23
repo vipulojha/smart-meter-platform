@@ -99,6 +99,8 @@ docs/                   Guides, reports and README imagery
 
 For evaluators on Windows 11 x64. Node.js, MongoDB, Python, Docker and WSL do **not** need to be
 installed; Git (or GitHub's "Download ZIP") and an internet connection for the first start are enough.
+The first start downloads MongoDB Community Server 8.0.38 from MongoDB's official server and verifies its SHA-256;
+MongoDB is not included in this repository or in the Windows package.
 
 ```bat
 git clone https://github.com/vipulojha/smart-meter-platform.git
@@ -198,6 +200,11 @@ Server-side integration tests use Supertest against the Express app, including
 cross-user isolation, owner-issued dataset grants, the role-permission matrix,
 separate report rate limits, admin authorization, registration, and export regression
 suites.
+
+## Licence
+
+Proprietary. Copyright (c) 2026 Vipul Ojha. All rights reserved. See [NOTICE.md](NOTICE.md). Third-party
+components keep their own licences (`portable/licenses/`).
 
 ## Documentation
 

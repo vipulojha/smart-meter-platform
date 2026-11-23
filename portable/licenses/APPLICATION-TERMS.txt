@@ -1,0 +1,22 @@
+Smart Meter Analytics Platform - terms of this copy
+===================================================
+
+Copyright (c) 2026 Vipul Ojha. All rights reserved.
+
+This software is the personal internship project of Vipul Ojha and remains
+proprietary. A copy is provided to the internship supervisor and to Indus
+University solely for internship evaluation and academic assessment.
+
+Recipients may install and run this copy, and back up their own evaluation
+data, for that purpose only. No other right is granted. In particular, no
+right to modify, redistribute, publish, sell, sublicense or commercially use
+the software is granted, and ownership is not transferred.
+
+This notice is subject to any written internship agreement that actually
+applies to this project.
+
+The software is provided "as is", without warranty of any kind.
+
+Third-party software included in this package, such as Node.js and MongoDB
+Community Server, is licensed under its own terms. Those terms are listed in
+the "licenses" and "runtime" folders, and this notice does not change them.

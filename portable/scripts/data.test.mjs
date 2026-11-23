@@ -24,7 +24,7 @@ describe('data folder preparation', () => {
     const restrict = vi.fn(async () => {});
     await expect(prepareDataDirectories(layout, { restrict })).resolves.toEqual({ createdRoot: true });
     expect(restrict).toHaveBeenCalledWith(layout.root);
-    for (const key of ['database', 'uploads', 'reports', 'backups', 'logs', 'secrets', 'config', 'temp', 'run', 'recovery']) {
+    for (const key of ['database', 'uploads', 'reports', 'backups', 'logs', 'secrets', 'config', 'temp', 'run', 'recovery', 'runtime']) {
       expect(fs.statSync(layout[key]).isDirectory()).toBe(true);
     }
     await prepareDataDirectories(layout, { restrict });

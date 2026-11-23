@@ -1,5 +1,7 @@
 # GitHub and Release Checklist
 
+> **Historical (2026-11-22).** Superseded by `RELEASE-v1.0.0-CHECKLIST.md`. Item B1 no longer applies, because MongoDB is no longer distributed.
+
 Status on 2026-11-22, second pass: **source refresh ready for owner approval; nothing staged; release blocked.** Nothing has been staged, committed, pushed, tagged or published.
 
 ## A. Source refresh (commit and pull request)

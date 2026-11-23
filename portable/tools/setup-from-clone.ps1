@@ -1,8 +1,9 @@
 # Clone-and-run setup for Windows 11 x64, called by START-WINDOWS.bat.
-# Downloads the pinned Node.js and MongoDB archives (SHA-256 checked against portable\config\runtime-sources.json),
+# Downloads the pinned Node.js archive (SHA-256 checked against portable\config\runtime-sources.json),
 # installs dependencies from the committed package-lock.json with that Node.js, builds the client, and assembles the
 # same portable application the supervisor ZIP contains, in build\portable-app. It never touches application data,
 # which lives in %LOCALAPPDATA%\SmartMeterPlatform. Everything it writes stays in the clone's ignored build\ folder.
+# MongoDB is not downloaded here: the application's launcher installs it on first start, as for the supervisor ZIP.
 #
 #   START-WINDOWS.bat            set up once, then start
 #   START-WINDOWS.bat rebuild    rebuild the application after the source code changed (stop it first)
@@ -15,8 +16,8 @@ $Build = Join-Path $Repo 'build'
 $Downloads = Join-Path $Build 'downloads'
 $App = Join-Path $Build 'portable-app'
 $System32 = Join-Path $env:SystemRoot 'System32'
-# Downloads (0.8 GB), unpacked MongoDB during assembly (2.2 GB), node_modules and the assembled application.
-$RequiredFreeBytes = 5GB
+# Node.js download, node_modules, the build and the assembled application.
+$RequiredFreeBytes = 3GB
 
 function Stop-Setup([string]$Message, [string]$Hint) {
   Write-Host ''
@@ -81,7 +82,6 @@ function Get-Runtime($Entry) {
 }
 
 $NodeZip = Get-Runtime $Sources.node
-$MongoZip = Get-Runtime $Sources.mongodb
 
 # Node.js used only to build: unpacked to a temporary folder and renamed when complete, so an interrupted unpack is redone.
 if (-not (Test-Path (Join-Path $NodeDir 'node.exe'))) {
@@ -119,7 +119,7 @@ try {
 
   $next = "$App.new"
   if (Test-Path $next) { Remove-Item -Recurse -Force $next }
-  Invoke-Step 'Assembling the application' { & (Join-Path $NodeDir 'node.exe') (Join-Path $Repo 'portable\tools\stage-portable.mjs') --out $next --node-zip $NodeZip --mongo-zip $MongoZip } 'Run START-WINDOWS.bat rebuild.'
+  Invoke-Step 'Assembling the application' { & (Join-Path $NodeDir 'node.exe') (Join-Path $Repo 'portable\tools\stage-portable.mjs') --out $next --node-zip $NodeZip } 'Run START-WINDOWS.bat rebuild.'
   if (Test-Path $App) { Remove-Item -Recurse -Force $App }
   Move-Item -Path $next -Destination $App
 } finally {

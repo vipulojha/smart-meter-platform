@@ -9,6 +9,9 @@ import { EXIT, LauncherError } from './context.mjs';
 export const WINDOWS_11_FIRST_BUILD = 22000;
 export const VC_RUNTIME_DLLS = ['vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll', 'msvcp140_1.dll'];
 export const VC_RUNTIME_DOWNLOAD = 'https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist';
+// Direct x64 installer link, as published on the Microsoft page above. Not in the application ZIP: redistribution rights
+// are unconfirmed. MongoDB's official archive contains Microsoft's signed installer, which the launcher extracts and names.
+export const VC_RUNTIME_INSTALLER = 'https://aka.ms/vc14/vc_redist.x64.exe';
 
 /**
  * Real Windows 11 x64 check: platform, NT build number (not the marketing
@@ -53,11 +56,14 @@ export function detectVcRuntime({ systemRoot = process.env.SystemRoot || 'C:\\Wi
   return { installed: missing.length === 0, missing };
 }
 
-export function vcRuntimeError(missing) {
+export function vcRuntimeError(missing, localInstaller) {
+  const local = localInstaller && fs.existsSync(localInstaller)
+    ? `Run the Microsoft installer that came with MongoDB's download: "${localInstaller}" (it may need an administrator), or download it directly: `
+    : 'Download it directly: ';
   return new LauncherError('VC_RUNTIME_MISSING',
     `The Microsoft Visual C++ Redistributable (x64) is not installed${missing?.length ? ` (missing: ${missing.join(', ')})` : ''}. The database component needs it.`, {
       exitCode: EXIT.VC_RUNTIME_MISSING,
-      hint: `Ask your IT administrator to install "Microsoft Visual C++ 2015-2022 Redistributable (x64)" from Microsoft's official page: ${VC_RUNTIME_DOWNLOAD} . Then run START-HERE.bat again.`,
+      hint: `Install "Microsoft Visual C++ 2015-2022 Redistributable (x64)" from Microsoft. ${local}${VC_RUNTIME_INSTALLER} (details: ${VC_RUNTIME_DOWNLOAD} ). Then run START-HERE.bat again.`,
     });
 }
 

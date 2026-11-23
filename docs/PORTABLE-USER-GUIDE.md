@@ -13,7 +13,7 @@ If you double-click START-HERE.bat while the application is already running, it 
 
 ## Using the application
 
-Work in your web browser as usual: upload datasets, review data quality, run analytics, drill into meters, generate reports and manage users. Everything stays on this computer; no internet connection is used.
+Work in your web browser as usual: upload datasets, review data quality, run analytics, drill into meters, generate reports and manage users. Everything stays on this computer; no internet connection is used (only the very first start downloads the database program).
 
 You can close the browser tab and reopen **http://127.0.0.1:5000/** at any time while the black window is open. Bookmarking that address is convenient.
 

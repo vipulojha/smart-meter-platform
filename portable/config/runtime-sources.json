@@ -1,5 +1,5 @@
 {
-  "comment": "Official runtime archives approved for the portable package. The staging tool refuses any archive whose SHA-256 differs.",
+  "comment": "Official runtime archives. Node.js is bundled in the application; MongoDB is not: the launcher downloads its archive on first start from MongoDB's server. Both are refused unless the SHA-256 matches.",
   "node": {
     "version": "26.13.1",
     "archive": "node-v26.13.1-win-x64.zip",
@@ -11,7 +11,6 @@
     "archive": "mongodb-windows-x86_64-8.0.38.zip",
     "url": "https://fastdl.mongodb.org/windows/mongodb-windows-x86_64-8.0.38.zip",
     "sha256": "85147ae32f9bb9a2e5a0a3875b0ffcc4423ab7a49bc4f75cb4bbc9811883d3de",
-    "sourceTag": "r8.0.38",
-    "sourceUrl": "https://github.com/mongodb/mongo/tree/r8.0.38"
+    "mongodSha256": "33f04b3c295ba02d39683507c39132a27d38d2d19e5d0711971f3cb2569bca68"
   }
 }

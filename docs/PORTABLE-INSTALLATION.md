@@ -7,10 +7,10 @@ This guide is for the person who sets the application up on a Windows computer. 
 | Requirement | Details |
 |---|---|
 | Windows | Windows 11, 64-bit, on an Intel or AMD processor (x64). Windows 10 and ARM-based PCs (for example Surface Pro X or Snapdragon laptops) are **not supported**. |
-| Microsoft Visual C++ Redistributable | "Microsoft Visual C++ 2015–2022 Redistributable (x64)". Most Windows 11 computers already have it. If the application says it is missing, install it from Microsoft's official page: <https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist>. Installing it needs administrator rights, so you may need your IT department. The application never downloads or installs it by itself. |
-| Disk space | About 250 MB for the application and at least 2 GB free for your data and backups. |
-| Internet | Not needed. The application runs entirely on your computer. |
-| Other software | None. You do **not** need to install Node.js, MongoDB, Python, Docker or Git. Everything the application needs is inside its folder. |
+| Microsoft Visual C++ Redistributable | "Microsoft Visual C++ 2015–2022 Redistributable (x64)". Most Windows 11 computers already have it. If the application says it is missing, install it from Microsoft. Direct download: <https://aka.ms/vc14/vc_redist.x64.exe> (official Microsoft link, listed on <https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist>). Run the downloaded `VC_redist.x64.exe`. Installing it needs administrator rights, so you may need your IT department. The application never downloads or installs it by itself. |
+| Disk space | About 150 MB for the application, about 80 MB for the database program, and at least 2 GB free for your data and backups. The first start needs about 1.5 GB free for a short time while it downloads the database. |
+| Internet | **Needed once, for the first start.** The ZIP does not contain the database. The first start downloads MongoDB Community Server 8.0.38 (about 810 MB) directly from MongoDB's official server, `fastdl.mongodb.org`. Nothing is unpacked or run until the file matches MongoDB's official SHA-256 checksum. If the download is interrupted, start again and it continues where it stopped. After that, the application runs entirely on your computer without internet. Behind a proxy or offline, see *Database download* in PORTABLE-TROUBLESHOOTING. |
+| Other software | None. You do **not** need to install Node.js, MongoDB, Python, Docker or Git. Node.js is inside the application folder, and the application downloads and installs MongoDB itself. |
 
 ## Step 1 — Extract the application
 
@@ -30,7 +30,8 @@ Always extract the whole ZIP. Do not run the application from inside the ZIP fil
 1. Open the extracted folder.
 2. Double-click **START-HERE.bat**.
 3. If Windows shows **"Windows protected your PC"** (SmartScreen), it is because this package is not yet digitally signed. Check that the ZIP came from your trusted source, then click **More info** and **Run anyway**.
-4. A black window opens. The application checks your system and its own files, then prepares your private data folder. This takes a few seconds the first time.
+4. A black window opens. The application checks your system and its own files, then prepares your private data folder.
+5. The first time only, it downloads the database (MongoDB, about 810 MB) and shows a progress bar. This takes from about one minute to several minutes, depending on your connection. Leave the window open. Later starts skip this step.
 
 ## Step 3 — Create the administrator account
 
@@ -56,7 +57,7 @@ The address `127.0.0.1` means "this computer". The application cannot be reached
 | What | Where |
 |---|---|
 | The program | The folder you extracted. It is never changed while the application runs, so it can even be read-only. |
-| Your data (database, uploaded files, reports, keys, logs, backups) | `%LOCALAPPDATA%\SmartMeterPlatform` — usually `C:\Users\<your name>\AppData\Local\SmartMeterPlatform`. Only your Windows account can open it. |
+| Your data (database, uploaded files, reports, keys, logs, backups), and the downloaded database program (`runtime` folder) | `%LOCALAPPDATA%\SmartMeterPlatform` — usually `C:\Users\<your name>\AppData\Local\SmartMeterPlatform`. Only your Windows account can open it. |
 
 Because your data is kept separately, you can move, rename or replace the program folder without losing anything.
 

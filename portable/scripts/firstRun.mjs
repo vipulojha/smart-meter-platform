@@ -10,7 +10,7 @@ import { DATA_FORMAT_VERSION, EXIT, LauncherError, writeJsonAtomic } from './con
 const execFileAsync = promisify(execFile);
 const SYSTEM32 = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32');
 const LOCAL_SYSTEM_SID = 'S-1-5-18';
-const DATA_DIRECTORIES = ['database', 'uploads', 'derivedDatasets', 'reports', 'backups', 'logs', 'secrets', 'config', 'temp', 'run', 'recovery'];
+const DATA_DIRECTORIES = ['database', 'uploads', 'derivedDatasets', 'reports', 'backups', 'logs', 'secrets', 'config', 'temp', 'run', 'recovery', 'runtime'];
 
 export async function currentUserSid({ exec = execFileAsync } = {}) {
   const { stdout } = await exec(path.join(SYSTEM32, 'whoami.exe'), ['/user', '/fo', 'csv', '/nh'], { windowsHide: true });

@@ -3,7 +3,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, test } from 'vitest';
 import { EXIT } from './context.mjs';
-import { assertWindows11, detectVcRuntime, detectWindows, installLocationWarnings, VC_RUNTIME_DLLS } from './windowsCompatibility.mjs';
+import {
+  assertWindows11, detectVcRuntime, detectWindows, installLocationWarnings, VC_RUNTIME_DLLS, VC_RUNTIME_INSTALLER, vcRuntimeError,
+} from './windowsCompatibility.mjs';
 import { peMachine, verifyExecutable, verifyMongodVersion } from './integrity.mjs';
 
 const x64 = { PROCESSOR_ARCHITECTURE: 'AMD64' };
@@ -41,6 +43,14 @@ describe('Visual C++ runtime detection', () => {
 
   test('is satisfied when every DLL is present', () => {
     expect(detectVcRuntime({ systemRoot: 'C:\\Windows', exists: () => true })).toEqual({ installed: true, missing: [] });
+  });
+
+  test('the missing-runtime error gives the direct Microsoft download link and exit code 15', () => {
+    const error = vcRuntimeError(['msvcp140.dll']);
+    expect(error.exitCode).toBe(EXIT.VC_RUNTIME_MISSING);
+    expect(error.message).toContain('msvcp140.dll');
+    expect(error.hint).toContain(VC_RUNTIME_INSTALLER);
+    expect(VC_RUNTIME_INSTALLER).toBe('https://aka.ms/vc14/vc_redist.x64.exe');
   });
 });
 

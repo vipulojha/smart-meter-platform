@@ -5,9 +5,9 @@ This is the way to run the platform straight from a clone of the GitHub reposito
 ## Requirements
 
 - Windows 11, 64-bit Intel or AMD processor (x64). Windows 10 and ARM computers are not supported.
-- The Microsoft Visual C++ 2015-2022 Redistributable (x64), which MongoDB needs. Most Windows 11 computers already have it. If it is missing, the launcher stops with error code 15 and points to Microsoft's official page, https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist. It is never downloaded or bundled by this project.
-- About 5 GB of free disk space on the drive that holds the clone, for downloads, the build and the assembled application.
-- Internet access for the first setup only: `nodejs.org` and `fastdl.mongodb.org` for the runtimes, and `registry.npmjs.org` for `npm ci`. Running the application afterwards needs no internet.
+- The Microsoft Visual C++ 2015-2022 Redistributable (x64), which MongoDB needs. Most Windows 11 computers already have it. If it is missing, the launcher stops with error code 15 and names the Microsoft installer included in MongoDB's download, and Microsoft's direct download link, https://aka.ms/vc14/vc_redist.x64.exe (listed on https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist). It is never downloaded or bundled by this project.
+- About 3 GB of free disk space on the drive that holds the clone, for the Node.js download, the build and the assembled application. The first start also needs about 1.5 GB on the system drive for the MongoDB download.
+- Internet access for the first setup and first start only: `nodejs.org` for Node.js and `registry.npmjs.org` for `npm ci` during setup, then `fastdl.mongodb.org` when the application downloads MongoDB on its first start. Running the application afterwards needs no internet.
 - Git to clone the repository, or GitHub's "Code > Download ZIP" and an extracted folder.
 
 **Not required:** an installed Node.js, npm, MongoDB, Python, Docker Desktop, WSL2, a global package manager, or administrator rights.
@@ -17,12 +17,12 @@ This is the way to run the platform straight from a clone of the GitHub reposito
 1. Clone the repository to a normal, writable, short path, for example `C:\Projects\smart-meter-platform`. Avoid OneDrive-synchronised folders and `Program Files`.
 2. Double-click `START-WINDOWS.bat` (or run it in a terminal).
 3. The first run takes a few minutes. It:
-   - downloads `node-v26.13.1-win-x64.zip` and `mongodb-windows-x86_64-8.0.38.zip` into `build\downloads`, and refuses either one unless its SHA-256 matches `portable\config\runtime-sources.json`. Those hashes were taken from the vendors' published checksums;
+   - downloads `node-v26.13.1-win-x64.zip` into `build\downloads`, and refuses it unless its SHA-256 matches `portable\config\runtime-sources.json` (taken from the Node.js project's published checksums);
    - unpacks that Node.js into `build\` and puts only it and the Windows system folders on `PATH`, so no globally installed Node.js, npm or Python is used;
    - runs `npm ci` from the committed `package-lock.json`;
    - builds the web client;
    - assembles the portable application in `build\portable-app` with `portable\tools\stage-portable.mjs`. This is the same tool and layout as the supervisor ZIP.
-4. The application then starts from `build\portable-app\START-HERE.bat`. On the first start, the black window asks for the administrator's name, e-mail and password; the password is not shown. The browser opens `http://127.0.0.1:5000/`.
+4. The application then starts from `build\portable-app\START-HERE.bat`. As with the supervisor ZIP, the first start downloads MongoDB 8.0.38 from `fastdl.mongodb.org` into `%LOCALAPPDATA%\SmartMeterPlatform\runtime`. `runtime-sources.json` pins the archive's SHA-256 and the SHA-256 of the `mongod.exe` inside it. On the first start, the black window asks for the administrator's name, e-mail and password; the password is not shown. The browser opens `http://127.0.0.1:5000/`.
 5. Stop with `STOP-WINDOWS.bat`, or by closing the black window. Both shut the database down cleanly.
 
 Later starts skip the setup and start immediately. After pulling new code, run `START-WINDOWS.bat rebuild` with the application stopped.
@@ -56,7 +56,7 @@ This is covered by automated tests: a mock test of which folders are restricted,
 
 ## Offline or restricted networks
 
-Copy the two archives from the URLs in `portable\config\runtime-sources.json` into `build\downloads` yourself; setup still checks their hashes. `npm ci` still needs access to the npm registry, or to a mirror configured with `npm config`.
+Copy the Node.js archive from the URL in `portable\config\runtime-sources.json` into `build\downloads` yourself; setup still checks its hash. For MongoDB, copy its archive into `%LOCALAPPDATA%\SmartMeterPlatform\runtime\downloads` (see *Database download* in `PORTABLE-TROUBLESHOOTING.md`). `npm ci` still needs access to the npm registry, or to a mirror configured with `npm config`.
 
 ## Troubleshooting
 
@@ -67,14 +67,15 @@ Copy the two archives from the URLs in `portable\config\runtime-sources.json` in
 | `Not enough free disk space` | Free space on the clone's drive, or clone to another drive. |
 | `The application is running from this folder` | Run `STOP-WINDOWS.bat`, then `START-WINDOWS.bat rebuild`. |
 | `npm ci` failed | Usually network access to `registry.npmjs.org`. Retry. |
-| Error code 15 when starting | Visual C++ Redistributable missing; install it from the Microsoft page above. |
+| Error code 15 when starting | Visual C++ Redistributable missing; run the installer named in the message, or use the Microsoft link above. |
+| Error code 25 when starting | The MongoDB download failed, or there was not enough disk space. Start again to continue it (see `PORTABLE-TROUBLESHOOTING.md`). |
 | Other error codes | See `PORTABLE-TROUBLESHOOTING.md`; the codes are the same as the supervisor ZIP's. |
 | "application folder path is long" warning | Clone to a shorter path such as `C:\Projects\smp`. |
 
 ## What has been tested
 
 Tested on the development computer (Windows 11, x64), on two fresh `git clone`s (`core.autocrlf=false`). The paths contained spaces, Latin and CJK characters (`Clone2 Über 測試`). `PATH` was reduced to the Windows folders, so the globally installed Node.js, Python and MongoDB on that computer could not be used. Covered:
-- real downloads of both pinned archives (Node.js 41,166,246 bytes; MongoDB 809,171,598 bytes), both verified against the pinned SHA-256;
+- real downloads of both pinned archives (Node.js 41,166,246 bytes; MongoDB 809,171,598 bytes), both verified against the pinned SHA-256 (MongoDB was downloaded by setup at that time; since v1.0.0 the launcher downloads it on first start);
 - replacement of a corrupt cached archive;
 - setup killed during the MongoDB download (the partial file was discarded and the download redone on the next run);
 - setup killed during `npm ci` (`npm ci` was redone, and the downloaded archives reused);

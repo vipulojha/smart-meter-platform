@@ -281,6 +281,7 @@ describe('persistent storage root', () => {
       temp: path.join(root, 'temp'),
       run: path.join(root, 'run'),
       recovery: path.join(root, 'recovery'),
+      runtime: path.join(root, 'runtime'),
     });
     expect(getUploadDirectory(env)).toBe(path.join(root, 'uploads'));
     expect(getReportArtifactDirectory(env)).toBe(path.join(root, 'reports'));

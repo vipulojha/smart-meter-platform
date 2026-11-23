@@ -2,7 +2,9 @@
 // It does not create a ZIP and must not be used to publish a release.
 //
 //   node portable/tools/stage-portable.mjs --out <empty folder> \
-//     --node-zip <node-v26.13.1-win-x64.zip> --mongo-zip <mongodb-windows-x86_64-8.0.38.zip>
+//     --node-zip <node-v26.13.1-win-x64.zip>
+//
+// MongoDB is deliberately not staged: the launcher downloads the pinned archive on first start (scripts/mongoRuntime.mjs).
 //
 // Prerequisites: `npm ci` and `npm run build` in the repository root.
 import { execFileSync } from 'node:child_process';
@@ -19,7 +21,7 @@ function args() {
   const out = {};
   const list = process.argv.slice(2);
   for (let i = 0; i < list.length; i += 2) out[list[i].replace(/^--/, '')] = list[i + 1];
-  for (const key of ['out', 'node-zip', 'mongo-zip']) {
+  for (const key of ['out', 'node-zip']) {
     if (!out[key]) throw new Error(`Missing --${key}`);
   }
   return out;
@@ -136,22 +138,16 @@ function main() {
   if (fs.existsSync(out) && fs.readdirSync(out).length) throw new Error(`Output folder is not empty: ${out}`);
   const sources = JSON.parse(fs.readFileSync(path.join(PORTABLE, 'config', 'runtime-sources.json'), 'utf8'));
   verifyArchive(options['node-zip'], sources.node.sha256, 'Node.js');
-  verifyArchive(options['mongo-zip'], sources.mongodb.sha256, 'MongoDB');
   const clientDist = path.join(REPO, 'client', 'dist', 'index.html');
   if (!fs.existsSync(clientDist)) throw new Error('Run "npm run build" first.');
 
   const work = `${out}.extract`;
   fs.rmSync(work, { recursive: true, force: true });
   const nodeDir = extract(options['node-zip'], path.join(work, 'node'));
-  const mongoDir = extract(options['mongo-zip'], path.join(work, 'mongodb'));
 
-  // Runtimes: only the executables needed, plus their licence files.
+  // Node.js runtime: only the executable, plus its licence file.
   copy(path.join(nodeDir, 'node.exe'), path.join(out, 'runtime', 'node', 'node.exe'));
   copy(path.join(nodeDir, 'LICENSE'), path.join(out, 'runtime', 'node', 'LICENSE'));
-  copy(path.join(mongoDir, 'bin', 'mongod.exe'), path.join(out, 'runtime', 'mongodb', 'bin', 'mongod.exe'));
-  for (const name of fs.readdirSync(mongoDir)) {
-    if (/^(LICENSE|MPL|THIRD-PARTY|README)/i.test(name)) copy(path.join(mongoDir, name), path.join(out, 'runtime', 'mongodb', name));
-  }
 
   // Application.
   copy(path.join(REPO, 'server', 'package.json'), path.join(out, 'app', 'server', 'package.json'));
@@ -183,7 +179,11 @@ function main() {
   const manifest = {
     appVersion,
     node: { version: sources.node.version, sha256: nodeHash },
-    mongod: { version: sources.mongodb.version, sha256: sha256(path.join(out, 'runtime', 'mongodb', 'bin', 'mongod.exe')) },
+    // What the launcher downloads and installs on first start: the official archive and the mongod.exe inside it.
+    mongod: {
+      version: sources.mongodb.version, archive: sources.mongodb.archive, url: sources.mongodb.url,
+      archiveSha256: sources.mongodb.sha256, sha256: sources.mongodb.mongodSha256,
+    },
     stagedAt: new Date().toISOString(),
   };
   fs.mkdirSync(path.join(out, 'config'), { recursive: true });

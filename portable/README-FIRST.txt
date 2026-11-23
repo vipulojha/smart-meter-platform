@@ -5,19 +5,29 @@ What you need
 -------------
 - A Windows 11 computer with a 64-bit Intel or AMD processor (x64).
   Windows 10 and ARM-based PCs are not supported.
+- An internet connection for the FIRST start only. The application then
+  downloads its database, MongoDB Community Server 8.0.38 (about 810 MB),
+  once, directly from MongoDB's official server (fastdl.mongodb.org). The
+  download is checked against the official SHA-256 checksum before anything
+  is unpacked or run. If it is interrupted, run START-HERE.bat again: it
+  continues where it stopped. After that, no internet connection is needed.
 - The "Microsoft Visual C++ 2015-2022 Redistributable (x64)". Most Windows
-  11 computers already have it. If the application says it is missing, ask
-  your IT administrator to install it from Microsoft's official page:
+  11 computers already have it. If it is missing, the application says so
+  and shows where Microsoft's installer is (MongoDB's download contains
+  one). Direct download (official Microsoft link):
+  https://aka.ms/vc14/vc_redist.x64.exe
+  Run VC_redist.x64.exe (it may need an administrator). More information:
   https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist
-- About 2 GB of free disk space.
-- No internet connection is needed to run the application.
+- About 2 GB of free disk space (the first download needs 1.5 GB of it
+  for a short time).
 
 Starting for the first time
 ---------------------------
 1. Extract the whole ZIP file to a normal folder, for example
    C:\SmartMeterPlatform  or  a folder in your Documents.
    Avoid OneDrive folders and "Program Files".
-2. Open the folder and double-click START-HERE.bat.
+2. Open the folder and double-click START-HERE.bat. The first time, wait
+   for the database download to finish (a progress bar is shown).
    If Windows SmartScreen shows "Windows protected your PC", check that the
    file came from your trusted source, then choose "More info" and
    "Run anyway".
@@ -78,5 +88,6 @@ Files in this folder
   VERSION.txt       application version
   CHANGELOG.txt     what changed in each version
   docs\             user guides
-  licenses\         licences of the included third-party software
+  licenses\         terms of this copy (APPLICATION-TERMS.txt), licences of the
+                    included third-party software, and MONGODB.txt
   app\, runtime\, scripts\, config\   program files - do not change them

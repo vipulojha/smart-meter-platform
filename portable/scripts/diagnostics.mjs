@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { EXIT, loadContext, resolveAppRoot, timestamp } from './context.mjs';
 import { detectVcRuntime, detectWindows, installLocationWarnings } from './windowsCompatibility.mjs';
 import { readMongodVersion, verifyRuntime } from './integrity.mjs';
+import { installedMongodIsValid } from './mongoRuntime.mjs';
 import { checkRecords, readState } from './processManager.mjs';
 import { isPortFree, listListeners } from './ports.mjs';
 import { aclIsPrivate, describeAcl } from './firstRun.mjs';
@@ -76,7 +77,11 @@ export async function buildReport({ env = process.env } = {}) {
     } catch (error) {
       out(`Runtime files: PROBLEM - ${error.message}`);
     }
-    out(`Bundled database reports version: ${await readMongodVersion(ctx.paths.mongod)}`);
+    if (!(await installedMongodIsValid(ctx.paths.mongod, ctx.manifest.mongod.sha256))) {
+      out(`Database server: not installed or damaged (${ctx.paths.mongod}); START-HERE.bat downloads it`);
+    } else {
+      out(`Database server reports version: ${await readMongodVersion(ctx.paths.mongod)}`);
+    }
   });
 
   if (ctx) {

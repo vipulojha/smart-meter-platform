@@ -1,0 +1,10 @@
+LICENCE INFORMATION NOTE - this is not a licence text. No licence file is published upstream.
+
+dfa 1.2.0
+Declared licence: MIT. The package.json and README of this release state "MIT". They were
+published to the npm registry by the author, Devon Govett (npm user devongovett).
+Source: https://github.com/foliojs/dfa (formerly devongovett/dfa), release commit
+3f5e603e5082caedabefefdf53e8a6ca3111e966. Neither that commit nor the current master branch
+contains a licence file, and the author has not published a copyright and permission notice.
+Open requests: https://github.com/foliojs/dfa/issues/3 and issue 7.
+No licence text has been reproduced here, because none exists upstream.

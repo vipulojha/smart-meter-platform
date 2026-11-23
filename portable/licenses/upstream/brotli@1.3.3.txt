@@ -1,0 +1,15 @@
+LICENCE INFORMATION NOTE - this is not a licence text. No licence file is published upstream.
+
+brotli 1.3.3
+Declared licence: MIT. The package.json and README of this release state "MIT". They were
+published to the npm registry by the author, Devon Govett (npm user devongovett).
+Source: https://github.com/foliojs/brotli.js (formerly devongovett/brotli.js), release commit
+e36051345f6d27a56e5f39ea70d2f789b8574046. Neither that commit nor the current master branch
+contains a licence file, and the author has not published a copyright and permission notice.
+Open requests: https://github.com/foliojs/brotli.js/issues/26 and issues 57 and 58.
+No licence text has been reproduced here, because none exists upstream.
+
+The files dec/bit_reader.js, context.js, decode.js, dictionary-data.js, dictionary.js,
+prefix.js and transform.js carry the notice "Copyright 2013 Google Inc. All Rights Reserved.
+Licensed under the Apache License, Version 2.0". These headers are kept unchanged in this
+package. The full Apache License 2.0 text is in licenses\fonts\MaterialSymbols-Apache-2.0.txt.

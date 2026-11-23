@@ -6,12 +6,10 @@ this application folder.
 
   runtime\node\LICENSE            Node.js (MIT, with the licences of the
                                   components bundled inside node.exe)
-  runtime\mongodb\                MongoDB Community Server licence files,
-                                  copied unchanged from the official archive
-                                  (Server Side Public License v1, MPL-2.0 and
-                                  third-party notices)
-  licenses\MONGODB-SOURCE-OFFER.txt
-                                  Where to obtain the MongoDB source code
+  licenses\APPLICATION-TERMS.txt  Terms of this copy of the application itself
+  licenses\MONGODB.txt            MongoDB Community Server: NOT included;
+                                  downloaded from MongoDB on the first start,
+                                  with MongoDB's own licence files (SSPL v1)
   licenses\npm-server-licenses.txt
                                   Licences of the server's npm packages
   licenses\npm-client-licenses.txt
@@ -24,10 +22,12 @@ this application folder.
                                   Licence 1.1) and Material Symbols (Apache 2.0)
   licenses\pdfkit-afm.txt         Adobe Core 14 font metrics used by PDFKit
 
-Not included: the Microsoft Visual C++ Redistributable. It is a separate
-Microsoft product that must be installed from Microsoft's official website
-(see README-FIRST.txt). This package does not contain any Microsoft DLLs.
+Not included: MongoDB Community Server (see licenses\MONGODB.txt) and the
+Microsoft Visual C++ Redistributable. The Redistributable is a separate
+Microsoft product, installed from Microsoft's official website or with the
+Microsoft installer inside MongoDB's download (see README-FIRST.txt). This
+package does not contain any Microsoft DLLs.
 
-Licence of the Smart Meter Platform application itself: to be decided by the
-project owner before release. Until then, no licence to redistribute the
-application code is granted by this folder.
+The Smart Meter Analytics Platform application itself is proprietary:
+Copyright (c) 2026 Vipul Ojha. All rights reserved. The terms of this copy
+are in licenses\APPLICATION-TERMS.txt.

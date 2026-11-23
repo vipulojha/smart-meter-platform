@@ -6,6 +6,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { mongoRuntimePaths } from './mongoRuntime.mjs';
 
 export const PRODUCT_DIRECTORY = 'SmartMeterPlatform';
 export const DATA_FORMAT_VERSION = 1;
@@ -36,6 +37,7 @@ export const EXIT = Object.freeze({
   STOP_FAILED: 22,
   BACKUP_FAILED: 23,
   RESTORE_FAILED: 24,
+  DOWNLOAD_FAILED: 25,
   INCOMPATIBLE_DATA: 30,
 });
 
@@ -63,7 +65,6 @@ export function appPaths(appRoot) {
   return {
     appRoot,
     node: path.join(appRoot, 'runtime', 'node', 'node.exe'),
-    mongod: path.join(appRoot, 'runtime', 'mongodb', 'bin', 'mongod.exe'),
     server,
     serverEntry: path.join(server, 'src', 'server.js'),
     bootstrapAdmin: path.join(server, 'src', 'scripts', 'bootstrapAdmin.js'),
@@ -88,8 +89,10 @@ export async function loadContext({ appRoot = resolveAppRoot(), env = process.en
   const { getStorageLayout } = await importServerModule(paths, 'config/storagePaths.js');
   const runtime = await importServerModule(paths, 'config/packagedRuntime.js');
   const dataRoot = resolveDataRoot(env);
+  // MongoDB is not in the application folder: it is downloaded on first start into the data folder (mongoRuntime.mjs).
   const layout = getStorageLayout({ DATA_DIR: dataRoot });
   const manifest = readJson(paths.manifest);
+  paths.mongod = mongoRuntimePaths(layout.runtime, manifest.mongod).mongod;
   const settings = readSettings(layout, runtime);
   return { appRoot, paths, dataRoot, layout, manifest, runtime, settings, env };
 }

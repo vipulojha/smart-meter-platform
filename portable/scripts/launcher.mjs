@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { EXIT, LauncherError, createLog, loadContext, requireServerPackage } from './context.mjs';
 import { assertWindows11, detectVcRuntime, installLocationWarnings, vcRuntimeError } from './windowsCompatibility.mjs';
 import { verifyMongodVersion, verifyRuntime } from './integrity.mjs';
+import { ensureMongoRuntime } from './mongoRuntime.mjs';
 import {
   acquireLock, checkRecords, describeProcess, readState, recordProcess, releaseLock, removeState,
   terminateVerified, waitForExit, writeState,
@@ -30,7 +31,31 @@ export async function prepare({ log, env = process.env, verify = true } = {}) {
   for (const warning of installLocationWarnings(ctx.appRoot, env)) log.warn(warning);
   if (verify) await verifyRuntime({ paths: ctx.paths, manifest: ctx.manifest });
   await prepareDataDirectories(ctx.layout);
+  if (verify) {
+    await installMongoRuntime(ctx, log);
+    // After the install, so the hint can name the Microsoft installer that MongoDB's own archive contains.
+    const vc = detectVcRuntime();
+    if (!vc.installed) throw vcRuntimeError(vc.missing, path.join(path.dirname(ctx.paths.mongod), 'vc_redist.x64.exe'));
+  }
   return ctx;
+}
+
+const DOWNLOAD_LOCK = 'mongodb-download.lock';
+
+/** Installs or re-verifies mongod.exe, holding a lock so two windows never download into the same files. */
+async function installMongoRuntime(ctx, log) {
+  const self = await recordProcess(process.pid, { expectedExe: ctx.paths.node, commandIncludes: path.basename(process.argv[1] || '') });
+  const lock = await acquireLock(ctx.layout, self, { name: DOWNLOAD_LOCK });
+  if (!lock.acquired) {
+    throw new LauncherError('DOWNLOAD_BUSY', 'Another Smart Meter Platform window is installing the database server.', {
+      exitCode: EXIT.DOWNLOAD_FAILED, hint: 'Wait for that window to finish, then run this again.',
+    });
+  }
+  try {
+    await ensureMongoRuntime({ runtimeRoot: ctx.layout.runtime, mongo: ctx.manifest.mongod, log });
+  } finally {
+    await releaseLock(ctx.layout, DOWNLOAD_LOCK);
+  }
 }
 
 async function explainPortConflict(port, label) {
@@ -59,8 +84,6 @@ export async function startServices(ctx, { log, interactive = true, requireAdmin
   const secrets = ctx.secrets;
 
   const mongoLog = path.join(layout.logs, 'mongod.log');
-  const vc = detectVcRuntime();
-  if (!vc.installed) throw vcRuntimeError(vc.missing);
   const version = await verifyMongodVersion(paths, ctx.manifest);
   if (!version.ok) throw explainMongodExit(version.error?.code, mongoLog);
 

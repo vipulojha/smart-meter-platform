@@ -31,11 +31,11 @@ The window shows "Finished with error code N".
 | Code | Meaning | What to do |
 |---|---|---|
 | 10 | This computer is not Windows 11 x64 | Use a Windows 11 PC with an Intel or AMD 64-bit processor. Windows 10 and ARM PCs are not supported. |
-| 11 | Program files are missing or have been changed | Extract the ZIP again into a new folder. Do not copy individual files into the `runtime` or `app` folders. Your antivirus may have quarantined a file; see *Antivirus* below. |
+| 11 | Program files are missing or have been changed, or the downloaded MongoDB archive did not match its official checksum | Extract the ZIP again into a new folder. Do not copy individual files into the `runtime` or `app` folders. Your antivirus may have quarantined a file; see *Antivirus* below. For a download that failed its checksum, see *Database download* below. |
 | 12 | The data folder cannot be created or written | Check free disk space. Check that `%LOCALAPPDATA%\SmartMeterPlatform` and its subfolders are not read-only and that your account can write to them. Ask IT if the computer is managed. |
 | 13 | Configuration damaged (settings, data version or key file) | See *Damaged configuration or keys* below. |
 | 14 | A port is already in use | See *Port in use* below. |
-| 15 | Visual C++ runtime missing | Install "Microsoft Visual C++ 2015–2022 Redistributable (x64)" from <https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist> (needs administrator rights), then start again. |
+| 15 | Visual C++ runtime missing | Install "Microsoft Visual C++ 2015–2022 Redistributable (x64)" from Microsoft (needs administrator rights), then start again. The message names the Microsoft installer that came inside MongoDB's download, `%LOCALAPPDATA%\SmartMeterPlatform\runtime\mongodb-8.0.38\bin\vc_redist.x64.exe`. Or use the direct download <https://aka.ms/vc14/vc_redist.x64.exe> (details: <https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist>). |
 | 16 | The database did not start | See *Database does not start* below. |
 | 17 | The database refused the saved credentials | See *Database sign-in failure* below. |
 | 18 | Administrator setup not completed | Run START-HERE.bat by double-clicking it and complete the administrator questions. |
@@ -44,7 +44,18 @@ The window shows "Finished with error code N".
 | 22 | STOP could not stop everything, or the application is still starting | If it says "still starting", wait until the browser opens, then run STOP.bat again. Otherwise close the black window or sign out of Windows. |
 | 23 | Backup failed | Read the message. Usually disk space. The incomplete copy ends in `.partial` and can be deleted. |
 | 24 | Restore failed | Your previous data is back in place. Read the message. Try another backup. |
+| 25 | The database server could not be downloaded or installed | See *Database download* below. |
 | 30 | Data comes from a newer application version | Use the newer application folder. Nothing was changed. |
+
+## Database download
+
+The ZIP does not contain the database. On the first start, START-HERE.bat downloads MongoDB Community Server 8.0.38 (about 810 MB) from `https://fastdl.mongodb.org/windows/mongodb-windows-x86_64-8.0.38.zip`. The download is accepted only if its SHA-256 is `85147ae32f9bb9a2e5a0a3875b0ffcc4423ab7a49bc4f75cb4bbc9811883d3de`. The application then installs only `mongod.exe`, Microsoft's `vc_redist.x64.exe` and MongoDB's licence files into `%LOCALAPPDATA%\SmartMeterPlatform\runtime\mongodb-8.0.38`. Later starts use that copy without downloading.
+
+- **Interrupted download** (code 25, network lost, window closed): run START-HERE.bat again. The download continues from `runtime\downloads\…zip.partial`. A database that is already installed is never touched by a download.
+- **Checksum mismatch** (code 11): the file was deleted and nothing was installed. Run START-HERE.bat again. If it happens again, a proxy or security product on your network is changing the download. Do not use that network for the download.
+- **No internet access, or a proxy**: the download uses Windows' own `curl.exe`. A proxy that needs to be named can be set with the `HTTPS_PROXY` environment variable. Alternatively, on any computer, download the file from the address above and check its SHA-256 (`certutil -hashfile <file> SHA256`). Then copy it, keeping its name, to `%LOCALAPPDATA%\SmartMeterPlatform\runtime\downloads\` on this computer and run START-HERE.bat; it is checked again before use.
+- **Not enough disk space** (code 25): the download needs about 1.5 GB free for a short time. Afterwards the archive is deleted and about 80 MB remain.
+- **Damaged or altered database program**: if `mongod.exe` no longer matches its checksum, the next start reports it, removes that copy and downloads it again.
 
 ## Port in use
 
@@ -112,7 +123,7 @@ If a dataset opens but its file is reported missing:
 ## Antivirus and SmartScreen
 
 - **SmartScreen "Windows protected your PC"**: this package is not yet signed with a code-signing certificate. Click **More info** → **Run anyway** if the ZIP came from your trusted source. Do not disable SmartScreen.
-- **Antivirus quarantine**: if your antivirus removes a file from the `runtime` folder, the application stops with code 11 instead of running modified files. Ask IT to allow the application folder, then extract the ZIP again. Do not disable your antivirus.
+- **Antivirus quarantine**: if your antivirus removes a file from the `runtime` folder, the application stops with code 11 instead of running modified files. (If it removes `mongod.exe` from the data folder, the next start downloads it again.) Ask IT to allow the application folder, then extract the ZIP again. Do not disable your antivirus.
 
 ## The browser does not open
 

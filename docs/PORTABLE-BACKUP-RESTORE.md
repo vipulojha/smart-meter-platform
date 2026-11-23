@@ -58,7 +58,7 @@ The `recovery` folder keeps your previous data until you delete it. Once you are
 ## Moving to another computer
 
 1. On the old computer: run BACKUP.bat and copy the newest backup folder to a USB drive.
-2. On the new computer: extract the application. Do not create an administrator yet.
+2. On the new computer: extract the application. Do not create an administrator yet. The new computer needs internet access once: RESTORE.bat (or the first start) downloads the database program, which is not part of a backup.
 3. Drag the backup folder from the USB drive onto RESTORE.bat and confirm.
 4. Run START-HERE.bat.
 

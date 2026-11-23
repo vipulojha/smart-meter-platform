@@ -104,7 +104,7 @@ export async function waitForExit(record, { timeoutMs = 30_000, intervalMs = 500
 // --- persisted state -------------------------------------------------------
 
 export const stateFile = (layout) => path.join(layout.run, 'state.json');
-const lockFile = (layout) => path.join(layout.run, 'launcher.lock');
+const lockFile = (layout, name = 'launcher.lock') => path.join(layout.run, name);
 
 export function readState(layout) {
   try {
@@ -128,9 +128,9 @@ export async function removeState(layout) {
  * cannot both proceed. A lock left by a crashed launcher is detected by
  * checking the recorded launcher identity, never by age alone.
  */
-export async function acquireLock(layout, launcherRecord, { query = describeProcess } = {}) {
+export async function acquireLock(layout, launcherRecord, { query = describeProcess, name } = {}) {
   await fsp.mkdir(layout.run, { recursive: true });
-  const file = lockFile(layout);
+  const file = lockFile(layout, name);
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       await fsp.writeFile(file, JSON.stringify(launcherRecord), { flag: 'wx' });
@@ -161,6 +161,6 @@ export function readLock(layout) {
   }
 }
 
-export async function releaseLock(layout) {
-  await fsp.rm(lockFile(layout), { force: true });
+export async function releaseLock(layout, name) {
+  await fsp.rm(lockFile(layout, name), { force: true });
 }

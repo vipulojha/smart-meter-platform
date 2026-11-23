@@ -69,7 +69,7 @@ export async function verifyRuntime({ paths, manifest, currentNodePath = process
     throw integrityError(`Unexpected Node.js version ${currentNodeVersion}; this package requires v${manifest.node.version}.`);
   }
 
-  await verifyExecutable(paths.mongod, manifest.mongod, 'database server (mongod.exe)');
+  // mongod.exe is checked by mongoRuntime.mjs, which installs it into the data folder.
   return { verified: true };
 }
 

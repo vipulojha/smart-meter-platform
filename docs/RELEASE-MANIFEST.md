@@ -1,5 +1,7 @@
 # Release Manifest
 
+> **Historical (2026-11-22).** Superseded by `RELEASE-v1.0.0-CHECKLIST.md`. Since v1.0.0 the ZIP no longer contains `runtime\mongodb\` or `MONGODB-SOURCE-OFFER.txt`, because MongoDB is downloaded on first start.
+
 Date: 2026-11-22. **No release has been made.** This manifest describes the proposed Git commit and the planned supervisor ZIP, as measured on the internal test package. That package is labelled NOT FOR DISTRIBUTION and exists only in a scratch folder on the development computer.
 
 ## Supervisor ZIP (planned contents)

@@ -39,6 +39,8 @@ export function getStorageLayout(processEnv = process.env) {
     temp: path.join(root, 'temp'),
     run: path.join(root, 'run'),
     recovery: path.join(root, 'recovery'),
+    // MongoDB Community Server, downloaded by the portable launcher on first start.
+    runtime: path.join(root, 'runtime'),
   };
 }
 
