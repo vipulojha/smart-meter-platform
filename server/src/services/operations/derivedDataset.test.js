@@ -10,6 +10,7 @@ import { disconnectDatabase, startInMemoryDatabase } from '../../config/db.js';
 import AnalyticsChunk from '../../models/AnalyticsChunk.js';
 import AnalyticsSheet from '../../models/AnalyticsSheet.js';
 import Dataset from '../../models/Dataset.js';
+import DatasetGrant from '../../models/DatasetGrant.js';
 import ParsedDataset from '../../models/ParsedDataset.js';
 import User from '../../models/User.js';
 import { hashPassword } from '../auth/authService.js';
@@ -663,5 +664,110 @@ describe('derived dataset safety and ownership', () => {
     expect(reopened.body.data.rowCount).toBe(2);
     const analytics = await request(app).get(`/api/analytics/${derivedId}/metadata`).set('Authorization', `Bearer ${ownerToken}`);
     expect(analytics.status).toBe(200);
+  });
+});
+
+describe('read-only grants never authorize a derived copy', () => {
+  const PADDINGS = [(id) => ` ${id}`, (id) => `${id}\n`, (id) => ` \t${id} \n`];
+  let grantee;
+  let granteeToken;
+  let sharedId;
+  let ownId;
+
+  beforeEach(async () => {
+    grantee = await User.findOne({ email: 'derived-other@example.test' });
+    granteeToken = otherToken;
+    sharedId = await seedDataset({
+      ownerId: owner._id,
+      originalName: 'shared.csv',
+      sheets: [{ sheetName: 'CSV', fields: [textField('id'), textField('secret')], rows: [{ id: 'A', secret: 's1' }, { id: 'B', secret: 's2' }] }],
+    });
+    ownId = await seedDataset({
+      ownerId: grantee._id,
+      originalName: 'mine.csv',
+      sheets: [{ sheetName: 'CSV', fields: [textField('id'), textField('note')], rows: [{ id: 'A', note: 'n1' }] }],
+    });
+    await DatasetGrant.create({ datasetId: sharedId, ownerId: owner._id, recipientId: grantee._id, grantedBy: owner._id });
+  });
+
+  const appendPayload = (first, second) => ({
+    sources: [{ datasetId: first, worksheet: 'CSV' }, { datasetId: second, worksheet: 'CSV' }],
+    columnMappings: [
+      { sourceIndex: 0, sourceColumn: 'id', outputColumn: 'ID' },
+      { sourceIndex: 1, sourceColumn: 'id', outputColumn: 'ID' },
+    ],
+  });
+  const matchPayload = (left, right) => ({
+    left: { datasetId: left, worksheet: 'CSV', matchColumn: 'id' },
+    right: { datasetId: right, worksheet: 'CSV', matchColumn: 'id' },
+  });
+
+  async function attemptAppend(token, payload) {
+    const preview = await request(app).post(APPEND_PREVIEW).set('Authorization', `Bearer ${token}`).send(payload);
+    return request(app).post(DERIVED_ENDPOINT).set('Authorization', `Bearer ${token}`).send({
+      operation: 'append', displayName: 'copy', previewFingerprint: preview.body.data?.validationFingerprint || 'x', append: payload,
+    });
+  }
+
+  async function attemptMatch(token, config) {
+    const preview = await request(app).post(MATCH_PREVIEW).set('Authorization', `Bearer ${token}`).send(config);
+    return request(app).post(DERIVED_ENDPOINT).set('Authorization', `Bearer ${token}`).send({
+      operation: 'match_combine', displayName: 'copy', previewFingerprint: preview.body.data?.validationFingerprint || 'x',
+      match: { ...config, grain: 'one_row_per_match', missingAggregates: 'missing' },
+    });
+  }
+
+  async function expectNoCopy() {
+    expect(await Dataset.countDocuments({ 'origin.kind': 'derived' })).toBe(0);
+    expect(await Dataset.countDocuments({ uploadedBy: grantee._id })).toBe(1);
+    expect(await derivedFiles()).toEqual([]);
+  }
+
+  test('the grant itself still allows previews of the shared dataset', async () => {
+    const preview = await request(app).post(APPEND_PREVIEW).set('Authorization', `Bearer ${granteeToken}`).send(appendPayload(sharedId, ownId));
+    expect(preview.status).toBe(200);
+  });
+
+  test.each(PADDINGS.map((pad, index) => [index, pad]))('append with padded shared id (variant %i) is rejected with 404', async (_index, pad) => {
+    const created = await attemptAppend(granteeToken, appendPayload(pad(sharedId), ownId));
+    expect(created.status, JSON.stringify(created.body)).toBe(404);
+    await expectNoCopy();
+  });
+
+  test.each(PADDINGS.map((pad, index) => [index, pad]))('match with padded shared id on either side (variant %i) is rejected with 404', async (_index, pad) => {
+    const asLeft = await attemptMatch(granteeToken, matchPayload(pad(sharedId), ownId));
+    expect(asLeft.status, JSON.stringify(asLeft.body)).toBe(404);
+    const asRight = await attemptMatch(granteeToken, matchPayload(ownId, pad(sharedId)));
+    expect(asRight.status, JSON.stringify(asRight.body)).toBe(404);
+    await expectNoCopy();
+  });
+
+  test('unpadded shared ids are rejected too', async () => {
+    expect((await attemptAppend(granteeToken, appendPayload(sharedId, ownId))).status).toBe(404);
+    expect((await attemptMatch(granteeToken, matchPayload(ownId, sharedId))).status).toBe(404);
+    await expectNoCopy();
+  });
+
+  test('a genuinely invalid id is rejected as a bad request without a copy', async () => {
+    const created = await attemptAppend(granteeToken, appendPayload('not-a-dataset-id', ownId));
+    expect(created.status).toBe(400);
+    await expectNoCopy();
+  });
+
+  test.each([
+    ['revoked', { revokedAt: new Date(), revokedBy: null }],
+    ['expired', { expiresAt: new Date(Date.now() - 1000) }],
+  ])('a %s grant gives no route to a copy', async (_label, update) => {
+    await DatasetGrant.updateOne({ datasetId: sharedId }, update);
+    expect((await attemptAppend(granteeToken, appendPayload(` ${sharedId}\n`, ownId))).status).toBe(404);
+    expect((await attemptMatch(granteeToken, matchPayload(ownId, ` ${sharedId}\n`))).status).toBe(404);
+    await expectNoCopy();
+  });
+
+  test('the owner can still derive from their own sources, padded ids included', async () => {
+    const appended = await attemptAppend(ownerToken, appendPayload(` ${sharedId}\n`, sharedId));
+    expect(appended.status, JSON.stringify(appended.body)).toBe(201);
+    const matched = await attemptMatch(ownerToken, matchPayload(sharedId, ` ${sharedId}`));
+    expect(matched.status, JSON.stringify(matched.body)).toBe(201);
   });
 });

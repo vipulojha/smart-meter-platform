@@ -18,13 +18,18 @@ export function requireNonEmptyString(value, message) {
   return value;
 }
 
+/** The one canonical form of a client-supplied dataset id; authorization checks must use it too. */
+export function normalizeDatasetId(value) {
+  return typeof value === 'string' ? value.trim() : value;
+}
+
 export function parseSourceIdentity(raw, label) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     throw createHttpError(400, `${label} must be an object.`);
   }
   const datasetId = requireNonEmptyString(raw.datasetId, `${label} requires a datasetId.`);
   const worksheet = requireNonEmptyString(raw.worksheet, `${label} requires a worksheet name.`);
-  return { datasetId: datasetId.trim(), worksheet: worksheet.trim() };
+  return { datasetId: normalizeDatasetId(datasetId), worksheet: worksheet.trim() };
 }
 
 export function resolveSourceSheet(metadata, worksheet) {

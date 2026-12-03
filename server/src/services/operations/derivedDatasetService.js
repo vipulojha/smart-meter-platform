@@ -1,11 +1,10 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import mongoose from 'mongoose';
 import Dataset from '../../models/Dataset.js';
 import { assertCanAccessDataset } from '../datasets/datasetAccessService.js';
 import { iterateSheetRows } from '../domains/sheetReader.js';
-import { loadSourceContext, requireNonEmptyString, findSourceColumn } from './datasetSourceService.js';
+import { loadSourceContext, requireNonEmptyString, findSourceColumn, normalizeDatasetId } from './datasetSourceService.js';
 import { classifyMatchKey, parseMatchRequest, previewMatch } from './matchPreviewService.js';
 import { buildFingerprint as buildAppendFingerprint, iterateAppendRows, resolveAppendPlan } from './appendPreviewService.js';
 import { countCsvRecords, writeCsvRows } from './csvWriter.js';
@@ -55,15 +54,25 @@ export async function createDerivedDataset({ body, userId, role, maxSourceRows =
 /**
  * A derived dataset is a persistent copy owned by its creator, so a read-only
  * grant must not be usable to copy someone else's data out of their control.
- * Malformed ids are left to the operation's own validation messages.
+ * This early check gives a grantee the non-disclosing 404 before any work;
+ * writeAndPublish re-checks the ids the operation actually read.
+ * Missing or non-string ids are left to the operation's own validation messages.
  */
 async function assertOwnsDerivedSources(body, userId) {
   const ids = [body.match?.left?.datasetId, body.match?.right?.datasetId,
     ...(Array.isArray(body.append?.sources) ? body.append.sources.map((source) => source?.datasetId) : [])];
-  for (const id of ids) {
-    if (typeof id === 'string' && mongoose.Types.ObjectId.isValid(id)) {
+  for (const raw of ids) {
+    // Same normalization as parseSourceIdentity, so a padded id cannot skip this owner check.
+    const id = normalizeDatasetId(raw);
+    if (typeof id === 'string' && id) {
       await assertCanAccessDataset(id, { userId }, { requireOwner: true });
     }
+  }
+}
+
+async function assertOwnsAll(datasetIds, userId) {
+  for (const id of datasetIds) {
+    await assertCanAccessDataset(String(id), { userId }, { requireOwner: true });
   }
 }
 
@@ -556,6 +565,8 @@ async function createFromAppend({ body, userId, role, displayName, maxSourceRows
 // ---------------------------------------------------------------------------
 
 async function writeAndPublish({ userId, displayName, columns, rowIterator, expectedRecords, origin }) {
+  // Authoritative check on the exact sources read: a read-only grant never authorizes a persistent copy.
+  await assertOwnsAll(origin.sources.map((source) => source.datasetId), userId);
   const directory = getDerivedDatasetDirectory();
   await fs.mkdir(directory, { recursive: true });
   const storageFilename = `derived-${Date.now()}-${crypto.randomUUID()}.csv`;

@@ -68,7 +68,7 @@ export async function loginUser({ email, password }, { jwtSecret, jwtExpiresIn }
     throw createHttpError(400, 'Email and password are required.');
   }
 
-  const user = await User.findOne({ email: email.trim().toLowerCase() }).select('+passwordHash');
+  const user = await User.findOne({ email: email.trim().toLowerCase() }).select('+passwordHash +tokenVersion');
 
   if (!user) {
     await verifyPassword(password, await getDummyPasswordHash());
@@ -136,7 +136,7 @@ export async function resetPasswordWithToken({ token, newPassword }) {
   const user = await User.findOne({
     resetPasswordToken: hashedToken,
     resetPasswordExpires: { $gt: new Date() },
-  }).select('+resetPasswordToken +resetPasswordExpires');
+  }).select('+resetPasswordToken +resetPasswordExpires +tokenVersion');
 
   if (!user) {
     throw createHttpError(400, 'Invalid or expired password reset token.');

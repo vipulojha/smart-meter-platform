@@ -166,6 +166,38 @@ describe('JWT verification', () => {
     await User.updateOne({ _id: users.admin._id }, { status: 'DISABLED' });
     expect((await me(tokens.admin2)).status).toBe(401);
   });
+
+  test('login works after self-service and admin resets, and each reset kills the previous token', async () => {
+    const login = async (password) => (await request(app).post('/api/auth/login')
+      .send({ email: 'owner@example.test', password })).body.token;
+
+    const reset = await requestPasswordReset('owner@example.test');
+    await request(app).post('/api/auth/reset-password').send({ token: reset._rawToken, password: testPassword('rotated') }).expect(200);
+    const afterSelfReset = await login(testPassword('rotated'));
+    expect((await me(afterSelfReset)).status).toBe(200);
+
+    await request(app).patch(`/api/users/${users.owner._id}/password`).set(as('admin'))
+      .send({ password: testPassword('admin-set') }).expect(200);
+    expect((await me(afterSelfReset)).status).toBe(401);
+    const afterAdminReset = await login(testPassword('admin-set'));
+    expect((await me(afterAdminReset)).status).toBe(200);
+
+    const second = await requestPasswordReset('owner@example.test');
+    await request(app).post('/api/auth/reset-password').send({ token: second._rawToken, password: testPassword('third') }).expect(200);
+    expect((await me(afterAdminReset)).status).toBe(401);
+    expect((await me(await login(testPassword('third')))).status).toBe(200);
+  });
+
+  test('legacy accounts without a stored tokenVersion can sign in, and a reset still invalidates them', async () => {
+    await User.collection.updateOne({ _id: users.owner._id }, { $unset: { tokenVersion: '' } });
+    const legacy = (await request(app).post('/api/auth/login')
+      .send({ email: 'owner@example.test', password: testPassword('primary') })).body.token;
+    expect((await me(legacy)).status).toBe(200);
+
+    const reset = await requestPasswordReset('owner@example.test');
+    await request(app).post('/api/auth/reset-password').send({ token: reset._rawToken, password: testPassword('rotated') }).expect(200);
+    expect((await me(legacy)).status).toBe(401);
+  });
 });
 
 describe('login hardening', () => {

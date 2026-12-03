@@ -185,6 +185,18 @@ describe('owner-issued read grants', () => {
         append: { sources: [{ datasetId: ownerDatasetId, worksheet: 'Telemetry' }] },
       });
     expect(derived.status).toBe(404);
+
+    // Whitespace-padded ids must not skip the owner check (the operation trims them).
+    const padded = await request(app)
+      .post('/api/datasets/operations/derived')
+      .set(as('admin'))
+      .send({
+        operation: 'append',
+        displayName: 'Copy',
+        previewFingerprint: 'x',
+        append: { sources: [{ datasetId: ` ${ownerDatasetId}\n`, worksheet: 'Telemetry' }] },
+      });
+    expect(padded.status).toBe(404);
     expect(await Dataset.countDocuments({ uploadedBy: users.admin._id })).toBe(0);
   });
 
